@@ -22,17 +22,22 @@ class MechanicHomeScreen extends ConsumerStatefulWidget {
     super.key,
     this.initialInspections,
     this.initialTasks,
+    this.operationsRepository,
+    this.mechanicIdOverride,
   });
 
   final List<Map<String, dynamic>>? initialInspections;
   final List<ServiceOrderTaskModel>? initialTasks;
+  final ServiceOperationsRepository? operationsRepository;
+  final String? mechanicIdOverride;
 
   @override
   ConsumerState<MechanicHomeScreen> createState() => _MechanicHomeScreenState();
 }
 
 class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
-  final _operationsRepo = ServiceOperationsRepository();
+  late final ServiceOperationsRepository _operationsRepo =
+      widget.operationsRepository ?? ServiceOperationsRepository();
 
   bool _isLoading = true;
   String? _errorMessage;
@@ -59,9 +64,19 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     }
   }
 
+  String get _currentMechanicId {
+    if (widget.mechanicIdOverride != null &&
+        widget.mechanicIdOverride!.isNotEmpty) {
+      return widget.mechanicIdOverride!;
+    }
+    final auth = ref.read(authNotifierProvider);
+    if (auth is AuthAuthenticated) return auth.userProfile.id;
+    return _tryGetClient()?.auth.currentUser?.id ?? '';
+  }
+
   Future<void> _loadWorkQueue() async {
     final client = _tryGetClient();
-    if (client == null) {
+    if (client == null && widget.operationsRepository == null) {
       if (mounted) {
         setState(() => _isLoading = false);
       }
@@ -74,10 +89,7 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     });
 
     try {
-      final auth = ref.read(authNotifierProvider);
-      final mechanicId = auth is AuthAuthenticated
-          ? auth.userProfile.id
-          : (client.auth.currentUser?.id ?? '');
+      final mechanicId = _currentMechanicId;
 
       if (mechanicId.isEmpty) {
         if (mounted) {
@@ -92,24 +104,27 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
 
       // Unassigned inspections (mechanic_id IS NULL) will return service_orders=null
       // due to RLS until claimed by the mechanic, so never discard rows with null join.
-      final inspFuture = client
-          .from('inspections')
-          .select(
-            'id, service_order_id, mechanic_id, status, created_at, '
-            'service_orders(id, order_number, status, assigned_bay, customer_complaint, '
-            'vehicles(license_plate, make, model, year), customers(full_name))',
-          )
-          .inFilter('status', ['assigned', 'in_progress'])
-          .or('mechanic_id.is.null,mechanic_id.eq.$mechanicId')
-          .order('created_at', ascending: false);
+      final Future<List<Map<String, dynamic>>> inspFuture = client == null
+          ? Future.value(List<Map<String, dynamic>>.from(widget.initialInspections ?? const []))
+          : client
+              .from('inspections')
+              .select(
+                'id, service_order_id, mechanic_id, status, summary, created_at, '
+                'service_orders(id, order_number, status, assigned_bay, customer_complaint, '
+                'vehicles(license_plate, make, model, year), customers(full_name))',
+              )
+              .inFilter('status', ['assigned', 'in_progress'])
+              .or('mechanic_id.is.null,mechanic_id.eq.$mechanicId')
+              .order('created_at', ascending: false)
+              .then((r) => List<Map<String, dynamic>>.from(r as List));
 
       final tasksFuture = _operationsRepo.fetchTasksForMechanic(mechanicId);
 
       final results = await Future.wait<dynamic>([
-        inspFuture.then((r) => r),
+        inspFuture,
         tasksFuture,
       ]);
-      final rawInspections = List<Map<String, dynamic>>.from(results[0] as List);
+      final rawInspections = results[0] as List<Map<String, dynamic>>;
       final loadedTasks = results[1] as List<ServiceOrderTaskModel>;
 
       if (!mounted) return;
@@ -193,6 +208,9 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                           ),
                           const SizedBox(height: 14),
                           ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                            ),
                             onPressed: _loadWorkQueue,
                             icon: const Icon(Icons.refresh),
                             label: const Text('RETRY'),
@@ -225,6 +243,14 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                               inProgressCount,
                               completedCount,
                             ),
+                            if (_inspections.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              _buildPendingInspectionBanner(
+                                isDark,
+                                textColor,
+                                mutedColor,
+                              ),
+                            ],
                             const SizedBox(height: 20),
                             Text(
                               'VEHICLE INSPECTIONS (${_inspections.length})',
@@ -317,6 +343,83 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     );
   }
 
+  Widget _buildPendingInspectionBanner(
+    bool isDark,
+    Color textColor,
+    Color mutedColor,
+  ) {
+    final first = _inspections.first;
+    final firstId = first['id'] as String? ?? '';
+    final firstOrderId = first['service_order_id'] as String? ?? '';
+    final count = _inspections.length;
+
+    return PitCard(
+      key: const Key('banner_pending_inspections'),
+      accentBorderLeft: AppColors.warning,
+      color: AppColors.warning.withValues(alpha: 0.12),
+      borderColor: AppColors.warning.withValues(alpha: 0.4),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 10,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.fact_check_outlined,
+                color: AppColors.warning,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '$count PENDING VEHICLE ${count == 1 ? "INSPECTION" : "INSPECTIONS"}',
+                      style: AppTypography.labelMedium(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      'Tap to open inspection diagnostics right away.',
+                      style: AppTypography.bodySmall(color: mutedColor),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          ElevatedButton.icon(
+            key: const Key('btn_quick_go_inspection'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.accentRed,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+              shape: RoundedRectangleBorder(
+                borderRadius: AppSpacing.roundedSmall,
+              ),
+            ),
+            onPressed: () {
+              if (firstId.isNotEmpty && firstOrderId.isNotEmpty) {
+                context.go(
+                  '${RoutePaths.mechanicInspection}?orderId=$firstOrderId&inspectionId=$firstId',
+                );
+              } else {
+                context.go(RoutePaths.mechanicInspection);
+              }
+            },
+            icon: const Icon(Icons.play_arrow, size: 18),
+            label: const Text('OPEN INSPECTION'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInspectionsSection(
     bool isDark,
     Color textColor,
@@ -350,6 +453,7 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
         final so = row['service_orders'] as Map<String, dynamic>?;
         final vehicle = so?['vehicles'] as Map<String, dynamic>?;
         final customer = so?['customers'] as Map<String, dynamic>?;
+        final inspNote = (row['summary'] as String? ?? '').trim();
 
         final titleText = so == null
             ? 'Pending Vehicle Inspection (Unassigned)'
@@ -364,6 +468,7 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
           if (so?['assigned_bay'] != null) 'Bay: ${so!['assigned_bay']}',
           if (so?['customer_complaint'] != null)
             'Complaint: ${so!['customer_complaint']}',
+          if (inspNote.isNotEmpty) 'Note: $inspNote',
           if (so == null)
             'Tap Claim & Inspect to open full vehicle telemetry & diagnostic sheet.',
         ];
@@ -376,16 +481,16 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
-                    Expanded(
-                      child: Text(
-                        titleText,
-                        style: AppTypography.headlineSmall(color: textColor),
-                      ),
+                    Text(
+                      titleText,
+                      style: AppTypography.headlineSmall(color: textColor),
                     ),
-                    const SizedBox(width: 8),
                     StatusBadge(
                       label: isUnassigned ? 'AWAITING CLAIM' : 'IN PROGRESS',
                       type: isUnassigned
@@ -405,6 +510,7 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.accentRed,
                     foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 44),
                     shape: RoundedRectangleBorder(
                       borderRadius: AppSpacing.roundedSmall,
                     ),
@@ -455,6 +561,8 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
       );
     }
 
+    final currentMechId = _currentMechanicId;
+
     return Column(
       children: _tasks.map((task) {
         Color statusColor = AppColors.info;
@@ -462,8 +570,21 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
         if (task.isInProgress) statusColor = AppColors.accentRed;
         if (task.isPaused) statusColor = AppColors.warning;
 
+        Color priorityColor = AppColors.info;
+        if (task.priority == TaskPriority.urgent) {
+          priorityColor = AppColors.danger;
+        } else if (task.priority == TaskPriority.high) {
+          priorityColor = AppColors.warning;
+        } else if (task.priority == TaskPriority.low) {
+          priorityColor = mutedColor;
+        }
+
         final doneChecks = task.checklists.where((c) => c.isCompleted).length;
         final totalChecks = task.checklists.length;
+        final isHelperTask =
+            currentMechId.isNotEmpty &&
+            task.assignedMechanicId != null &&
+            task.assignedMechanicId != currentMechId;
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
@@ -472,19 +593,29 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
-                    Expanded(
-                      child: Text(
-                        task.title,
-                        style: AppTypography.headlineSmall(color: textColor),
-                      ),
+                    Text(
+                      task.title,
+                      style: AppTypography.headlineSmall(color: textColor),
                     ),
-                    const SizedBox(width: 8),
-                    StatusBadge(
-                      label: task.status.label.toUpperCase(),
-                      color: statusColor,
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        StatusBadge(
+                          label: 'PRIORITY: ${task.priority.name.toUpperCase()}',
+                          color: priorityColor,
+                        ),
+                        StatusBadge(
+                          label: task.status.label.toUpperCase(),
+                          color: statusColor,
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -495,8 +626,9 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                     if (task.vehiclePlate != null) task.vehiclePlate!,
                     if (task.vehicleModel != null) task.vehicleModel!,
                     'Est: ${task.estimatedDurationMinutes}m',
-                    if (totalChecks > 0)
-                      'Checklist: $doneChecks/$totalChecks',
+                    '$doneChecks / $totalChecks checks done',
+                    if (isHelperTask)
+                      'Team Support${task.assignedMechanicName != null ? " (Lead: ${task.assignedMechanicName})" : ""}',
                   ].join(' • '),
                   style: AppTypography.bodySmall(color: mutedColor),
                 ),
@@ -518,11 +650,18 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                             : AppColors.graphitePrimary)
                         : AppColors.accentRed,
                     foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 44),
                     shape: RoundedRectangleBorder(
                       borderRadius: AppSpacing.roundedSmall,
                     ),
                   ),
-                  icon: const Icon(Icons.build_outlined, size: 18),
+                  icon: Icon(
+                    task.status == TaskStatus.assigned ||
+                            task.status == TaskStatus.pending
+                        ? Icons.play_arrow
+                        : Icons.build_outlined,
+                    size: 18,
+                  ),
                   label: Text(
                     task.isCompleted ? 'VIEW WORKSPACE' : 'OPEN WORKSPACE',
                   ),

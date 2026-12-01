@@ -19,10 +19,24 @@ class ServiceOperationsRepository {
         .toList();
   }
 
+  static const String _mechanicTaskSelect =
+      '*, task_checklists(*), service_orders(order_number, vehicles(license_plate, model)), assigned_mechanic:profiles!assigned_mechanic_id(full_name)';
+
+  Future<ServiceOrderTaskModel?> fetchTaskById(String taskId) async {
+    final response = await _supabase
+        .from('service_order_tasks')
+        .select(_mechanicTaskSelect)
+        .eq('id', taskId)
+        .maybeSingle();
+
+    if (response == null) return null;
+    return ServiceOrderTaskModel.fromJson(response);
+  }
+
   Future<List<ServiceOrderTaskModel>> fetchTasksForMechanic(String mechanicId) async {
     final directResponse = await _supabase
         .from('service_order_tasks')
-        .select('*, task_checklists(*), service_orders(order_number, vehicles(license_plate, model)), assigned_mechanic:profiles!assigned_mechanic_id(full_name)')
+        .select(_mechanicTaskSelect)
         .eq('assigned_mechanic_id', mechanicId)
         .order('sequence_order', ascending: true);
 
@@ -50,7 +64,7 @@ class ServiceOperationsRepository {
     if (assignedOrderIds.isNotEmpty) {
       final teamResponse = await _supabase
           .from('service_order_tasks')
-          .select('*, task_checklists(*), service_orders(order_number, vehicles(license_plate, model)), assigned_mechanic:profiles!assigned_mechanic_id(full_name)')
+          .select(_mechanicTaskSelect)
           .inFilter('service_order_id', assignedOrderIds)
           .order('sequence_order', ascending: true);
 
@@ -84,6 +98,14 @@ class ServiceOperationsRepository {
     );
   }
 
+  Future<ServiceOrderTaskModel> _reloadOrFallback(String taskId, dynamic rpcResponse) async {
+    try {
+      final hydrated = await fetchTaskById(taskId);
+      if (hydrated != null) return hydrated;
+    } catch (_) {}
+    return ServiceOrderTaskModel.fromJson(rpcResponse as Map<String, dynamic>);
+  }
+
   Future<ServiceOrderTaskModel> startTask({
     required String taskId,
     String? mechanicId,
@@ -96,7 +118,7 @@ class ServiceOperationsRepository {
       },
     );
 
-    return ServiceOrderTaskModel.fromJson(response as Map<String, dynamic>);
+    return _reloadOrFallback(taskId, response);
   }
 
   Future<ServiceOrderTaskModel> pauseTask({
@@ -111,7 +133,7 @@ class ServiceOperationsRepository {
       },
     );
 
-    return ServiceOrderTaskModel.fromJson(response as Map<String, dynamic>);
+    return _reloadOrFallback(taskId, response);
   }
 
   Future<ServiceOrderTaskModel> resumeTask(String taskId) async {
@@ -122,7 +144,7 @@ class ServiceOperationsRepository {
       },
     );
 
-    return ServiceOrderTaskModel.fromJson(response as Map<String, dynamic>);
+    return _reloadOrFallback(taskId, response);
   }
 
   Future<ServiceOrderTaskModel> completeTask(String taskId) async {
@@ -133,7 +155,7 @@ class ServiceOperationsRepository {
       },
     );
 
-    return ServiceOrderTaskModel.fromJson(response as Map<String, dynamic>);
+    return _reloadOrFallback(taskId, response);
   }
 
   Future<void> toggleChecklist({
@@ -183,5 +205,24 @@ class ServiceOperationsRepository {
         'p_severity': severity,
       },
     );
+  }
+
+  Future<List<AdditionalFindingModel>> fetchAdditionalFindings({
+    required String serviceOrderId,
+    String? taskId,
+  }) async {
+    var query = _supabase
+        .from('service_order_additional_findings')
+        .select()
+        .eq('service_order_id', serviceOrderId);
+
+    if (taskId != null && taskId.isNotEmpty) {
+      query = query.eq('task_id', taskId);
+    }
+
+    final response = await query.order('created_at', ascending: false);
+    return (response as List)
+        .map((row) => AdditionalFindingModel.fromJson(row as Map<String, dynamic>))
+        .toList();
   }
 }

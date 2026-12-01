@@ -15,6 +15,7 @@ import '../../../app/theme/app_typography.dart';
 import '../../../shared/widgets/pit_card.dart';
 import '../../../shared/widgets/status_badge.dart';
 import '../../inspections/data/models/inspection_finding_model.dart';
+import '../../inspections/data/models/inspection_model.dart';
 import '../../inspections/data/models/service_order_telemetry.dart';
 import '../../inspections/data/repositories/inspection_repository.dart';
 
@@ -61,12 +62,14 @@ class InspectionWorkspaceScreen extends ConsumerStatefulWidget {
     this.inspectionId,
     this.initialTelemetry,
     this.repository,
+    this.mechanicIdOverride,
   });
 
   final String? serviceOrderId;
   final String? inspectionId;
   final ServiceOrderTelemetry? initialTelemetry;
   final IInspectionRepository? repository;
+  final String? mechanicIdOverride;
 
   @override
   ConsumerState<InspectionWorkspaceScreen> createState() =>
@@ -81,6 +84,9 @@ class _InspectionWorkspaceScreenState
   String? _errorMessage;
 
   String? _inspectionId;
+  InspectionModel? _currentInspection;
+  String? _assignmentNote;
+  List<Map<String, dynamic>> _availableInspections = [];
   ServiceOrderTelemetry? _telemetry;
   final TextEditingController _summaryController = TextEditingController();
 
@@ -97,12 +103,22 @@ class _InspectionWorkspaceScreenState
   }
 
   @override
+  void didUpdateWidget(covariant InspectionWorkspaceScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.serviceOrderId != widget.serviceOrderId ||
+        oldWidget.inspectionId != widget.inspectionId) {
+      _loadInspectionData();
+    }
+  }
+
+  @override
   void dispose() {
     _summaryController.dispose();
     super.dispose();
   }
 
   void _initializeChecklist() {
+    _itemsState.clear();
     for (final entry in kStandardInspectionCategories.entries) {
       final category = entry.key;
       for (final item in entry.value) {
@@ -125,7 +141,63 @@ class _InspectionWorkspaceScreenState
     }
   }
 
-  Future<void> _loadInspectionData() async {
+  String? _resolveCurrentUserId(SupabaseClient? client) {
+    if (widget.mechanicIdOverride != null &&
+        widget.mechanicIdOverride!.isNotEmpty) {
+      return widget.mechanicIdOverride;
+    }
+    final auth = ref.read(authNotifierProvider);
+    if (auth is AuthAuthenticated) {
+      return auth.userProfile.id;
+    }
+    return client?.auth.currentUser?.id;
+  }
+
+  List<Map<String, dynamic>> _filterAndSortInspections(
+    List<Map<String, dynamic>> raw,
+    String? currentUserId,
+  ) {
+    const allowedStatuses = {'assigned', 'in_progress', 'completed'};
+    final filtered = raw.where((row) {
+      final status = (row['status'] as String? ?? '').toLowerCase();
+      if (!allowedStatuses.contains(status)) return false;
+      if (currentUserId == null || currentUserId.isEmpty) {
+        return true;
+      }
+      final mechId = row['mechanic_id'] as String?;
+      if (mechId == currentUserId) return true;
+      return mechId == null &&
+          (status == 'assigned' || status == 'in_progress');
+    }).toList();
+
+    int statusRank(String status) {
+      switch (status) {
+        case 'in_progress':
+          return 0;
+        case 'assigned':
+          return 1;
+        case 'completed':
+          return 2;
+        default:
+          return 3;
+      }
+    }
+
+    filtered.sort((a, b) {
+      final rankA = statusRank((a['status'] as String? ?? '').toLowerCase());
+      final rankB = statusRank((b['status'] as String? ?? '').toLowerCase());
+      if (rankA != rankB) return rankA.compareTo(rankB);
+      final dateA = a['created_at'] as String? ?? '';
+      final dateB = b['created_at'] as String? ?? '';
+      return dateB.compareTo(dateA);
+    });
+    return filtered;
+  }
+
+  Future<void> _loadInspectionData({
+    String? overrideInspectionId,
+    String? overrideOrderId,
+  }) async {
     final client = _tryGetClient();
     if (client == null &&
         widget.initialTelemetry == null &&
@@ -141,33 +213,68 @@ class _InspectionWorkspaceScreenState
       _errorMessage = null;
     });
 
-    try {
-      final auth = ref.read(authNotifierProvider);
-      final currentUserId = auth is AuthAuthenticated
-          ? auth.userProfile.id
-          : client?.auth.currentUser?.id;
+    _initializeChecklist();
+    _summaryController.clear();
+    _assignmentNote = null;
+    _currentInspection = null;
 
-      String? orderId = widget.serviceOrderId;
-      String? targetInspectionId = widget.inspectionId;
+    try {
+      final currentUserId = _resolveCurrentUserId(client);
+
+      // Load mechanic's available inspections so multi-inspection selector works
+      // for initial + follow-up (additional) inspections.
+      List<Map<String, dynamic>> available = [];
+      final listResult = await _repository.fetchInspectionsList();
+      if (listResult.isSuccess && listResult.dataOrNull != null) {
+        available = _filterAndSortInspections(
+          listResult.dataOrNull!,
+          currentUserId,
+        );
+      }
+
+      String? targetInspectionId = overrideInspectionId ?? widget.inspectionId;
+      String? orderId = overrideOrderId ?? widget.serviceOrderId;
+
+      Map<String, dynamic>? matchedRow;
+      if (targetInspectionId != null && targetInspectionId.isNotEmpty) {
+        for (final row in available) {
+          if (row['id'] == targetInspectionId) {
+            matchedRow = row;
+            break;
+          }
+        }
+        orderId ??= matchedRow?['service_order_id'] as String?;
+      } else if (orderId != null && orderId.isNotEmpty) {
+        for (final row in available) {
+          if (row['service_order_id'] == orderId) {
+            matchedRow = row;
+            targetInspectionId = row['id'] as String?;
+            break;
+          }
+        }
+      } else if (available.isNotEmpty) {
+        matchedRow = available.first;
+        targetInspectionId = matchedRow['id'] as String?;
+        orderId = matchedRow['service_order_id'] as String?;
+      }
 
       if ((orderId == null || orderId.isEmpty) &&
-          (targetInspectionId == null || targetInspectionId.isEmpty) &&
-          client != null) {
-        final query = client
-            .from('inspections')
-            .select('id, service_order_id, mechanic_id, status, summary')
-            .inFilter('status', ['assigned', 'in_progress']);
-        final rowsRaw = (currentUserId != null && currentUserId.isNotEmpty)
-            ? await query
-                .or('mechanic_id.is.null,mechanic_id.eq.$currentUserId')
-                .order('created_at', ascending: false)
-                .limit(1)
-            : await query.order('created_at', ascending: false).limit(1);
+          targetInspectionId != null &&
+          targetInspectionId.isNotEmpty) {
+        final inspRes = await _repository.fetchInspectionById(targetInspectionId);
+        if (inspRes.isSuccess && inspRes.dataOrNull != null) {
+          _currentInspection = inspRes.dataOrNull;
+          orderId = _currentInspection!.serviceOrderId;
+        }
+      }
 
-        final rows = List<Map<String, dynamic>>.from(rowsRaw as List);
-        if (rows.isEmpty) {
+      if (orderId == null || orderId.isEmpty) {
+        if (widget.initialTelemetry != null) {
+          orderId = widget.initialTelemetry!.orderId;
+        } else {
           if (mounted) {
             setState(() {
+              _availableInspections = available;
               _telemetry = null;
               _inspectionId = null;
               _isLoading = false;
@@ -175,31 +282,17 @@ class _InspectionWorkspaceScreenState
           }
           return;
         }
-        targetInspectionId = rows.first['id'] as String?;
-        orderId = rows.first['service_order_id'] as String?;
-      }
-
-      if (orderId == null || orderId.isEmpty) {
-        if (widget.initialTelemetry == null) {
-          if (mounted) {
-            setState(() {
-              _telemetry = null;
-              _isLoading = false;
-            });
-          }
-          return;
-        }
-        orderId = widget.initialTelemetry!.orderId;
       }
 
       // Claim unassigned inspection FIRST so RLS policy is_mechanic_assigned_to_order
       // permits reading service_orders during telemetry fetch.
+      bool didClaim = false;
       if (client != null &&
           currentUserId != null &&
           currentUserId.isNotEmpty) {
         try {
           if (targetInspectionId != null && targetInspectionId.isNotEmpty) {
-            await client
+            final claimed = await client
                 .from('inspections')
                 .update({
                   'mechanic_id': currentUserId,
@@ -207,9 +300,11 @@ class _InspectionWorkspaceScreenState
                   'started_at': DateTime.now().toUtc().toIso8601String(),
                 })
                 .eq('id', targetInspectionId)
-                .isFilter('mechanic_id', null);
+                .isFilter('mechanic_id', null)
+                .select('id');
+            didClaim = (claimed as List).isNotEmpty;
           } else {
-            await client
+            final claimed = await client
                 .from('inspections')
                 .update({
                   'mechanic_id': currentUserId,
@@ -217,9 +312,29 @@ class _InspectionWorkspaceScreenState
                   'started_at': DateTime.now().toUtc().toIso8601String(),
                 })
                 .eq('service_order_id', orderId)
-                .isFilter('mechanic_id', null);
+                .isFilter('mechanic_id', null)
+                .select('id');
+            didClaim = (claimed as List).isNotEmpty;
           }
         } catch (_) {}
+      }
+
+      if (didClaim) {
+        final refreshedList = await _repository.fetchInspectionsList();
+        if (refreshedList.isSuccess && refreshedList.dataOrNull != null) {
+          available = _filterAndSortInspections(
+            refreshedList.dataOrNull!,
+            currentUserId,
+          );
+          if (targetInspectionId != null) {
+            for (final row in available) {
+              if (row['id'] == targetInspectionId) {
+                matchedRow = row;
+                break;
+              }
+            }
+          }
+        }
       }
 
       // 1. Fetch telemetry
@@ -232,6 +347,7 @@ class _InspectionWorkspaceScreenState
         } else {
           if (mounted) {
             setState(() {
+              _availableInspections = available;
               _telemetry = null;
               _errorMessage = telemetryResult.exceptionOrNull?.message ??
                   'Unable to load vehicle telemetry for service order $orderId.';
@@ -245,6 +361,14 @@ class _InspectionWorkspaceScreenState
       // 2. Fetch or create inspection session
       if (targetInspectionId != null && targetInspectionId.isNotEmpty) {
         _inspectionId = targetInspectionId;
+        final sessionResult = await _repository.fetchInspectionById(
+          targetInspectionId,
+        );
+        if (sessionResult.isSuccess && sessionResult.dataOrNull != null) {
+          _currentInspection = sessionResult.dataOrNull;
+        } else if (matchedRow != null) {
+          _currentInspection = InspectionModel.fromJson(matchedRow);
+        }
       } else {
         final sessionResult = await _repository.createOrGetInspection(
           orderId,
@@ -252,20 +376,31 @@ class _InspectionWorkspaceScreenState
         );
 
         if (sessionResult.isSuccess && sessionResult.dataOrNull != null) {
-          final session = sessionResult.dataOrNull!;
-          _inspectionId = session.id;
-          if (session.summary != null && session.summary!.isNotEmpty) {
-            _summaryController.text = session.summary!;
-          }
+          _currentInspection = sessionResult.dataOrNull!;
+          _inspectionId = _currentInspection!.id;
         } else {
           if (mounted) {
             setState(() {
+              _availableInspections = available;
               _errorMessage = sessionResult.exceptionOrNull?.message ??
                   'Unable to initialize inspection session.';
               _isLoading = false;
             });
           }
           return;
+        }
+      }
+
+      final sessionSummary =
+          _currentInspection?.summary ?? matchedRow?['summary'] as String?;
+      final isDone =
+          _currentInspection?.status == InspectionStatus.completed ||
+          _currentInspection?.status == InspectionStatus.reviewed;
+      if (sessionSummary != null && sessionSummary.trim().isNotEmpty) {
+        if (isDone) {
+          _summaryController.text = sessionSummary.trim();
+        } else {
+          _assignmentNote = sessionSummary.trim();
         }
       }
 
@@ -291,7 +426,10 @@ class _InspectionWorkspaceScreenState
       }
 
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() {
+          _availableInspections = available;
+          _isLoading = false;
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -328,6 +466,10 @@ class _InspectionWorkspaceScreenState
     return true;
   }
 
+  bool get _isCurrentInspectionSubmitted =>
+      _currentInspection?.status == InspectionStatus.completed ||
+      _currentInspection?.status == InspectionStatus.reviewed;
+
   void _markAllGoodInCategory(String category) {
     setState(() {
       for (final entry in _itemsState.entries) {
@@ -338,6 +480,28 @@ class _InspectionWorkspaceScreenState
         }
       }
     });
+  }
+
+  void _markAllFiveCategoriesGood() {
+    setState(() {
+      for (final item in _itemsState.values) {
+        item.isEvaluated = true;
+        item.condition = FindingCondition.good;
+        item.severity = SeverityLevel.low;
+      }
+    });
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'All 5 categories baselined as Good. Adjust any exceptions below.',
+            ),
+            backgroundColor: AppColors.success,
+          ),
+        );
+    }
   }
 
   Future<void> _submitInspection() async {
@@ -396,10 +560,7 @@ class _InspectionWorkspaceScreenState
       }
 
       // 2. Submit inspection RPC
-      String? currentUserId;
-      try {
-        currentUserId = Supabase.instance.client.auth.currentUser?.id;
-      } catch (_) {}
+      final currentUserId = _resolveCurrentUserId(_tryGetClient());
 
       final summary = _summaryController.text.trim().isNotEmpty
           ? _summaryController.text.trim()
@@ -414,51 +575,39 @@ class _InspectionWorkspaceScreenState
       if (!mounted) return;
 
       if (result.isSuccess) {
-        showDialog(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => AlertDialog(
-            title: Row(
-              children: [
-                const Icon(
-                  Icons.check_circle,
-                  color: AppColors.success,
-                  size: 28,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'INSPECTION SUBMITTED',
-                    style: AppTypography.headlineSmall(),
-                  ),
-                ),
-              ],
+        final submitted = result.dataOrNull ??
+            InspectionModel(
+              id: inspId,
+              serviceOrderId: _telemetry?.orderId ?? '',
+              mechanicId: currentUserId,
+              status: InspectionStatus.completed,
+              summary: summary,
+              completedAt: DateTime.now(),
+              createdAt: DateTime.now(),
+              updatedAt: DateTime.now(),
+            );
+        setState(() {
+          _currentInspection = submitted;
+          _summaryController.text = summary;
+          _availableInspections = _availableInspections.map((row) {
+            if (row['id'] == inspId) {
+              return {
+                ...row,
+                'status': 'completed',
+                'summary': summary,
+              };
+            }
+            return row;
+          }).toList();
+        });
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Inspection submitted for Admin review'),
+              backgroundColor: AppColors.success,
             ),
-            content: Text(
-              'Inspection diagnostics successfully submitted. Service order transitioned to ESTIMATE PENDING.',
-              style: AppTypography.bodyMedium(),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  if (context.canPop()) {
-                    context.pop();
-                  } else {
-                    context.go('/mechanic');
-                  }
-                },
-                child: Text(
-                  'RETURN TO WORKSPACE',
-                  style: AppTypography.labelLarge(
-                    color: AppColors.accentRed,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
+          );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -555,7 +704,10 @@ class _InspectionWorkspaceScreenState
                           ),
                           const SizedBox(height: 14),
                           ElevatedButton.icon(
-                            onPressed: _loadInspectionData,
+                            style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                            ),
+                            onPressed: () => _loadInspectionData(),
                             icon: const Icon(Icons.refresh),
                             label: const Text('RETRY'),
                           ),
@@ -600,6 +752,7 @@ class _InspectionWorkspaceScreenState
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: AppColors.accentRed,
                                     foregroundColor: Colors.white,
+                                    minimumSize: const Size(0, 44),
                                   ),
                                   onPressed: () =>
                                       context.go(RoutePaths.mechanic),
@@ -623,42 +776,402 @@ class _InspectionWorkspaceScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (_availableInspections.length > 1) ...[
+                        _buildInspectionSelector(
+                          isDark,
+                          textColor,
+                          secondaryTextColor,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       // 1. Vehicle Telemetry Header
                       _buildVehicleTelemetryHeader(
                         isDark,
                         textColor,
                         secondaryTextColor,
                       ),
+                      if (_assignmentNote != null &&
+                          !_isCurrentInspectionSubmitted) ...[
+                        const SizedBox(height: 12),
+                        _buildAssignmentNoteBanner(isDark, textColor),
+                      ],
                       const SizedBox(height: 16),
+                      if (_isCurrentInspectionSubmitted) ...[
+                        _buildCompletedStateCard(
+                          isDark,
+                          textColor,
+                          secondaryTextColor,
+                        ),
+                      ] else ...[
+                        // Quick baseline action across all 5 categories
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 8,
+                          children: [
+                            Text(
+                              'MULTI-POINT DIAGNOSTIC CATEGORIES',
+                              style: AppTypography.labelLarge(
+                                color: textColor,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('btn_mark_all_good'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.success,
+                                side: const BorderSide(color: AppColors.success),
+                                minimumSize: const Size(0, 44),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                              ),
+                              onPressed: _markAllFiveCategoriesGood,
+                              icon: const Icon(Icons.done_all, size: 18),
+                              label: const Text(
+                                'MARK ALL 5 CATEGORIES GOOD',
+                                style: TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
 
-                      // 2. Category Navigation Tabs
-                      _buildCategorySelector(isDark),
-                      const SizedBox(height: 16),
+                        // 2. Category Navigation Tabs
+                        _buildCategorySelector(isDark),
+                        const SizedBox(height: 16),
 
-                      // 3. Category Checklist Items
-                      _buildCategoryChecklist(
-                        isDark,
-                        textColor,
-                        secondaryTextColor,
-                      ),
-                      const SizedBox(height: 24),
+                        // 3. Category Checklist Items
+                        _buildCategoryChecklist(
+                          isDark,
+                          textColor,
+                          secondaryTextColor,
+                        ),
+                        const SizedBox(height: 24),
 
-                      // 4. Overall Master Summary Input
-                      _buildSummarySection(
-                        isDark,
-                        textColor,
-                        secondaryTextColor,
-                      ),
-                      const SizedBox(height: 24),
+                        // 4. Overall Master Summary Input
+                        _buildSummarySection(
+                          isDark,
+                          textColor,
+                          secondaryTextColor,
+                        ),
+                        const SizedBox(height: 24),
 
-                      // 5. Submit Section & Completeness Validator
-                      _buildSubmitBar(isDark),
+                        // 5. Submit Section & Completeness Validator
+                        _buildSubmitBar(isDark),
+                      ],
                       const SizedBox(height: 32),
                     ],
                   ),
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _buildInspectionSelector(
+    bool isDark,
+    Color textColor,
+    Color secondaryTextColor,
+  ) {
+    final selectedId = _inspectionId;
+    final hasMatchingSelected =
+        selectedId != null &&
+        _availableInspections.any((row) => row['id'] == selectedId);
+
+    String formatRowLabel(Map<String, dynamic> row) {
+      final so = row['service_orders'] as Map<String, dynamic>?;
+      final vehicle = so?['vehicles'] as Map<String, dynamic>?;
+      final orderNumber =
+          so?['order_number'] as String? ?? 'Service Order';
+      final plate = vehicle?['license_plate'] as String? ?? 'Pending Claim';
+      final status = (row['status'] as String? ?? 'assigned')
+          .replaceAll('_', ' ')
+          .toUpperCase();
+      final rawNotes = (row['summary'] as String? ?? '').trim();
+      final rawComplaint =
+          (so?['customer_complaint'] as String? ?? '').trim();
+      final notes = rawNotes.isNotEmpty
+          ? rawNotes
+          : (rawComplaint.isNotEmpty ? rawComplaint : 'Standard inspection');
+      return '$orderNumber | $plate | $status | $notes';
+    }
+
+    return PitCard(
+      key: const Key('card_inspection_selector'),
+      accentBorderLeft: AppColors.info,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.swap_horiz, size: 18, color: AppColors.info),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'ASSIGNED & ACTIVE INSPECTIONS (${_availableInspections.length})',
+                  style: AppTypography.labelSmall(
+                    color: AppColors.info,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          InputDecorator(
+            decoration: InputDecoration(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
+              ),
+              filled: true,
+              fillColor: isDark
+                  ? AppColors.surfaceContainerDark
+                  : AppColors.surfaceContainerLight,
+              border: OutlineInputBorder(
+                borderRadius: AppSpacing.roundedSmall,
+                borderSide: BorderSide(
+                  color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                ),
+              ),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                key: const Key('dropdown_inspection_selector'),
+                value: hasMatchingSelected
+                    ? selectedId
+                    : (_availableInspections.first['id'] as String?),
+                isExpanded: true,
+                itemHeight: null,
+                dropdownColor: isDark
+                    ? AppColors.surfaceDark
+                    : AppColors.surfaceLight,
+                selectedItemBuilder: (context) =>
+                    _availableInspections.map((row) {
+                  return Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      formatRowLabel(row),
+                      style: AppTypography.bodySmall(
+                        color: textColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                    ),
+                  );
+                }).toList(),
+                items: _availableInspections.map((row) {
+                  final id = row['id'] as String? ?? '';
+                  final so = row['service_orders'] as Map<String, dynamic>?;
+                  final vehicle = so?['vehicles'] as Map<String, dynamic>?;
+                  final orderNumber =
+                      so?['order_number'] as String? ?? 'Service Order';
+                  final plate =
+                      vehicle?['license_plate'] as String? ?? 'Pending Claim';
+                  final status = (row['status'] as String? ?? 'assigned')
+                      .replaceAll('_', ' ')
+                      .toUpperCase();
+                  final rawNotes = (row['summary'] as String? ?? '').trim();
+                  final rawComplaint =
+                      (so?['customer_complaint'] as String? ?? '').trim();
+                  final notes = rawNotes.isNotEmpty
+                      ? rawNotes
+                      : (rawComplaint.isNotEmpty
+                            ? rawComplaint
+                            : 'Standard inspection');
+                  return DropdownMenuItem<String>(
+                    value: id,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '$orderNumber ($plate) - $status',
+                            style: AppTypography.labelMedium(
+                              color: textColor,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            notes,
+                            style: AppTypography.bodySmall(
+                              color: secondaryTextColor,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }).toList(),
+                onChanged: (nextId) {
+                  if (nextId != null && nextId != _inspectionId) {
+                    final nextRow = _availableInspections.firstWhere(
+                      (r) => r['id'] == nextId,
+                      orElse: () => <String, dynamic>{},
+                    );
+                    _loadInspectionData(
+                      overrideInspectionId: nextId,
+                      overrideOrderId: nextRow['service_order_id'] as String?,
+                    );
+                  }
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAssignmentNoteBanner(bool isDark, Color textColor) {
+    return PitCard(
+      key: const Key('banner_inspection_note'),
+      accentBorderLeft: AppColors.info,
+      color: AppColors.info.withValues(alpha: 0.1),
+      borderColor: AppColors.info.withValues(alpha: 0.35),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.assignment_late_outlined,
+              color: AppColors.info, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'INSPECTION ASSIGNMENT NOTE',
+                  style: AppTypography.labelSmall(
+                    color: AppColors.info,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _assignmentNote!,
+                  style: AppTypography.bodySmall(
+                    color: textColor,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompletedStateCard(
+    bool isDark,
+    Color textColor,
+    Color secondaryTextColor,
+  ) {
+    final successColor = isDark ? AppColors.successDark : AppColors.success;
+    final submittedSummary = _summaryController.text.trim().isNotEmpty
+        ? _summaryController.text.trim()
+        : (_currentInspection?.summary ??
+              'Diagnostic inspection submitted for Admin review.');
+    final statusLabel =
+        _currentInspection?.status.displayName.toUpperCase() ?? 'COMPLETED';
+
+    return PitCard(
+      key: const Key('card_inspection_completed'),
+      accentBorderLeft: successColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.check_circle, color: successColor, size: 24),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'INSPECTION SUBMITTED',
+                      style: AppTypography.headlineSmall(color: textColor),
+                    ),
+                  ),
+                ],
+              ),
+              StatusBadge(
+                label: statusLabel,
+                type: StatusBadgeType.success,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Inspection submitted for Admin review. Service order diagnostics are ready for estimate preparation.',
+            style: AppTypography.bodyMedium(
+              color: textColor,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? AppColors.surfaceContainerDark
+                  : AppColors.surfaceContainerLight,
+              borderRadius: AppSpacing.roundedSmall,
+              border: Border.all(
+                color: isDark ? AppColors.borderDark : AppColors.borderLight,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'SUBMITTED DIAGNOSTIC SUMMARY ($_evaluatedItemsCount ITEMS EVALUATED)',
+                  style: AppTypography.labelSmall(
+                    color: secondaryTextColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  submittedSummary,
+                  style: AppTypography.bodyMedium(color: textColor),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.accentRed,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+            ),
+            onPressed: () {
+              if (context.canPop()) {
+                context.pop();
+              } else {
+                context.go(RoutePaths.mechanic);
+              }
+            },
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('RETURN TO MECHANIC HOME'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -674,8 +1187,11 @@ class _InspectionWorkspaceScreenState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               // License Plate Display Badge
               Container(
@@ -720,11 +1236,13 @@ class _InspectionWorkspaceScreenState
                 children: [
                   Icon(Icons.speed, size: 16, color: secondaryTextColor),
                   const SizedBox(width: 4),
-                  Text(
-                    telemetry.formattedOdometer,
-                    style: AppTypography.telemetrySmall(
-                      color: secondaryTextColor,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      telemetry.formattedOdometer,
+                      style: AppTypography.telemetrySmall(
+                        color: secondaryTextColor,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -738,11 +1256,13 @@ class _InspectionWorkspaceScreenState
                     color: secondaryTextColor,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    telemetry.customerName,
-                    style: AppTypography.bodySmall(
-                      color: secondaryTextColor,
-                      fontWeight: FontWeight.w500,
+                  Flexible(
+                    child: Text(
+                      telemetry.customerName,
+                      style: AppTypography.bodySmall(
+                        color: secondaryTextColor,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ],
@@ -890,6 +1410,9 @@ class _InspectionWorkspaceScreenState
             // Quick action: Mark category as all good
             TextButton.icon(
               key: Key('mark-all-good-$_selectedCategory'),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 44),
+              ),
               onPressed: () => _markAllGoodInCategory(_selectedCategory),
               icon: const Icon(
                 Icons.done_all,
@@ -1197,6 +1720,7 @@ class _InspectionWorkspaceScreenState
         borderRadius: AppSpacing.roundedSmall,
         child: Container(
           constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: isSelected
@@ -1212,6 +1736,7 @@ class _InspectionWorkspaceScreenState
           ),
           child: Text(
             label.toUpperCase(),
+            textAlign: TextAlign.center,
             style: AppTypography.labelSmall(
               color: isSelected
                   ? color
@@ -1326,13 +1851,14 @@ class _InspectionWorkspaceScreenState
         SizedBox(
           height: 52,
           child: ElevatedButton(
-            key: const Key('submit-inspection-button'),
+            key: const Key('btn_submit_inspection'),
             onPressed: _isSubmitting ? null : _submitInspection,
             style: ElevatedButton.styleFrom(
               backgroundColor: complete
                   ? AppColors.accentRed
                   : AppColors.graphiteSecondary,
               foregroundColor: Colors.white,
+              minimumSize: const Size(double.infinity, 48),
               shape: RoundedRectangleBorder(
                 borderRadius: AppSpacing.roundedSmall,
               ),
@@ -1354,7 +1880,7 @@ class _InspectionWorkspaceScreenState
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          'SUBMIT INSPECTION TO ESTIMATE PENDING',
+                          'FINISH & SUBMIT INSPECTION',
                           style: AppTypography.labelLarge(
                             color: Colors.white,
                             fontWeight: FontWeight.w700,

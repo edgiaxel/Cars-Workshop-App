@@ -85,6 +85,7 @@ class TaskChecklistModel {
     this.isCompleted = false,
     this.completedAt,
     this.completedBy,
+    this.createdAt,
   });
 
   final String id;
@@ -93,9 +94,11 @@ class TaskChecklistModel {
   final bool isCompleted;
   final DateTime? completedAt;
   final String? completedBy;
+  final DateTime? createdAt;
 
   factory TaskChecklistModel.fromJson(Map<String, dynamic> json) {
     final completedAtRaw = json['completed_at'];
+    final createdAtRaw = json['created_at'];
     return TaskChecklistModel(
       id: json['id'] as String? ?? '',
       taskId: json['task_id'] as String? ?? '',
@@ -103,6 +106,7 @@ class TaskChecklistModel {
       isCompleted: json['is_completed'] as bool? ?? false,
       completedAt: completedAtRaw is String ? DateTime.tryParse(completedAtRaw) : null,
       completedBy: json['completed_by'] as String?,
+      createdAt: createdAtRaw is String ? DateTime.tryParse(createdAtRaw) : null,
     );
   }
 
@@ -114,6 +118,7 @@ class TaskChecklistModel {
       'is_completed': isCompleted,
       'completed_at': completedAt?.toIso8601String(),
       'completed_by': completedBy,
+      if (createdAt != null) 'created_at': createdAt!.toIso8601String(),
     };
   }
 
@@ -124,6 +129,7 @@ class TaskChecklistModel {
     bool? isCompleted,
     DateTime? completedAt,
     String? completedBy,
+    DateTime? createdAt,
   }) {
     return TaskChecklistModel(
       id: id ?? this.id,
@@ -132,6 +138,47 @@ class TaskChecklistModel {
       isCompleted: isCompleted ?? this.isCompleted,
       completedAt: completedAt ?? this.completedAt,
       completedBy: completedBy ?? this.completedBy,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+}
+
+/// Model for additional findings reported during service operation execution.
+class AdditionalFindingModel {
+  const AdditionalFindingModel({
+    required this.id,
+    required this.serviceOrderId,
+    this.taskId,
+    required this.reportedBy,
+    required this.title,
+    required this.description,
+    this.severity = 'medium',
+    this.status = 'reported',
+    required this.createdAt,
+  });
+
+  final String id;
+  final String serviceOrderId;
+  final String? taskId;
+  final String reportedBy;
+  final String title;
+  final String description;
+  final String severity;
+  final String status;
+  final DateTime createdAt;
+
+  factory AdditionalFindingModel.fromJson(Map<String, dynamic> json) {
+    final createdAtRaw = json['created_at'];
+    return AdditionalFindingModel(
+      id: json['id'] as String? ?? '',
+      serviceOrderId: json['service_order_id'] as String? ?? '',
+      taskId: json['task_id'] as String?,
+      reportedBy: json['reported_by'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      description: json['description'] as String? ?? '',
+      severity: json['severity'] as String? ?? 'medium',
+      status: json['status'] as String? ?? 'reported',
+      createdAt: createdAtRaw is String ? (DateTime.tryParse(createdAtRaw) ?? DateTime.now()) : DateTime.now(),
     );
   }
 }
@@ -231,7 +278,16 @@ class ServiceOrderTaskModel {
       createdAt: createdAtRaw is String ? (DateTime.tryParse(createdAtRaw) ?? DateTime.now()) : DateTime.now(),
       updatedAt: updatedAtRaw is String ? (DateTime.tryParse(updatedAtRaw) ?? DateTime.now()) : DateTime.now(),
       checklists: checklistsRaw != null
-          ? checklistsRaw.map((c) => TaskChecklistModel.fromJson(c as Map<String, dynamic>)).toList()
+          ? (checklistsRaw
+                .map((c) => TaskChecklistModel.fromJson(c as Map<String, dynamic>))
+                .toList()
+              ..sort((a, b) {
+                if (a.createdAt != null && b.createdAt != null) {
+                  final cmp = a.createdAt!.compareTo(b.createdAt!);
+                  if (cmp != 0) return cmp;
+                }
+                return a.id.compareTo(b.id);
+              }))
           : const [],
       orderNumber: order?['order_number'] as String?,
       vehiclePlate: vehicle?['license_plate'] as String?,
