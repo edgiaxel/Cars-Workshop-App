@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 import '../../../../core/errors/app_exception.dart';
 import '../../../../core/utils/result.dart';
+import '../models/invoice_export_payload.dart';
 import '../models/invoice_model.dart';
 
 /// Contract for PitMate invoicing and financial settlement operations.
@@ -14,9 +15,9 @@ abstract class IInvoiceRepository {
     InvoiceStatus? statusFilter,
   });
 
-  Future<Result<InvoiceModel?> > fetchInvoiceById(String invoiceId);
+  Future<Result<InvoiceModel?>> fetchInvoiceById(String invoiceId);
 
-  Future<Result<InvoiceModel?> > fetchInvoiceByOrderId(String orderId);
+  Future<Result<InvoiceModel?>> fetchInvoiceByOrderId(String orderId);
 
   Future<Result<List<InvoiceItemModel>>> fetchInvoiceItems(String invoiceId);
 
@@ -49,6 +50,19 @@ abstract class IInvoiceRepository {
   });
 
   Future<Result<List<Map<String, dynamic>>>> fetchEligibleServiceOrdersForInvoice();
+
+  Future<Result<WorkshopSettingsModel>> fetchWorkshopSettings();
+
+  Future<Result<WorkshopSettingsModel>> updateWorkshopSettings({
+    required double taxPercent,
+    String? workshopName,
+    String? workshopAddress,
+    String? workshopPhone,
+    String? warrantyNotes,
+    String? footerNote,
+  });
+
+  Future<Result<InvoiceExportPayload>> fetchInvoiceExportPayload(String invoiceId);
 }
 
 /// Supabase implementation of [IInvoiceRepository].
@@ -379,6 +393,23 @@ class InvoiceRepository implements IInvoiceRepository {
             invoices(
               id,
               status
+            ),
+            estimates(
+              status,
+              estimate_items(
+                item_type,
+                total_price_cents,
+                authorization_status
+              )
+            ),
+            service_order_tasks(
+              estimated_duration_minutes
+            ),
+            service_task_part_consumptions(
+              quantity_consumed,
+              parts(
+                selling_price_cents
+              )
             )
           ''')
           .eq('status', 'completed')
@@ -400,6 +431,123 @@ class InvoiceRepository implements IInvoiceRepository {
     } catch (e) {
       return Result.failure(
         DatabaseException('Unexpected error: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<WorkshopSettingsModel>> fetchWorkshopSettings() async {
+    try {
+      final response = await _client
+          .from('workshop_settings')
+          .select()
+          .eq('id', 1)
+          .maybeSingle();
+
+      if (response == null) {
+        return const Result.success(WorkshopSettingsModel());
+      }
+
+      return Result.success(WorkshopSettingsModel.fromJson(response));
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to fetch workshop settings: ${e.message}', code: e.code),
+      );
+    } on SocketException catch (e) {
+      return Result.failure(
+        NetworkException('Network error fetching workshop settings: ${e.message}'),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Unexpected error fetching workshop settings: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<WorkshopSettingsModel>> updateWorkshopSettings({
+    required double taxPercent,
+    String? workshopName,
+    String? workshopAddress,
+    String? workshopPhone,
+    String? warrantyNotes,
+    String? footerNote,
+  }) async {
+    try {
+      final response = await _client.rpc(
+        'update_workshop_settings',
+        params: {
+          'p_tax_percent': taxPercent,
+          'p_workshop_name': workshopName,
+          'p_workshop_address': workshopAddress,
+          'p_workshop_phone': workshopPhone,
+          'p_warranty_notes': warrantyNotes,
+          'p_footer_note': footerNote,
+        },
+      );
+
+      final dynamic rawRow =
+          response is List && response.isNotEmpty ? response.first : response;
+      if (rawRow is Map) {
+        return Result.success(
+          WorkshopSettingsModel.fromJson(Map<String, dynamic>.from(rawRow)),
+        );
+      }
+
+      return Result.failure(
+        const DatabaseException('Invalid response returned from update_workshop_settings.'),
+      );
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Database error updating workshop settings: ${e.message}', code: e.code),
+      );
+    } on SocketException catch (e) {
+      return Result.failure(
+        NetworkException('Network error updating workshop settings: ${e.message}'),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to update workshop settings: $e'),
+      );
+    }
+  }
+
+  @override
+  Future<Result<InvoiceExportPayload>> fetchInvoiceExportPayload(String invoiceId) async {
+    try {
+      final response = await _client.rpc(
+        'get_invoice_export_payload',
+        params: {
+          'p_invoice_id': invoiceId,
+        },
+      );
+
+      if (response == null) {
+        return Result.failure(
+          NotFoundException('Invoice export payload not found for $invoiceId'),
+        );
+      }
+
+      if (response is Map) {
+        return Result.success(
+          InvoiceExportPayload.fromJson(Map<String, dynamic>.from(response)),
+        );
+      }
+
+      return Result.failure(
+        const DatabaseException('Unexpected payload format from get_invoice_export_payload.'),
+      );
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Database error loading export payload: ${e.message}', code: e.code),
+      );
+    } on SocketException catch (e) {
+      return Result.failure(
+        NetworkException('Network error loading export payload: ${e.message}'),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to load invoice export payload: $e'),
       );
     }
   }
