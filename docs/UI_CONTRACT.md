@@ -1,4 +1,4 @@
-# PitMate Shared UI & Technical Contract (M7)
+# PitMate Shared UI & Technical Contract (M8)
 
 ## 1. Design Tokens & Visual Hierarchy (Antislop Compliant)
 - **Palette**: Use `AppColors` from `lib/app/theme/app_colors.dart`.
@@ -8,45 +8,53 @@
   - Cards / Surface: Dark `AppColors.surfaceDark` (`#1E2228`), Light `AppColors.surfaceLight` (`#FFFFFF`).
   - Borders: Dark `AppColors.borderDark` (`#2E3440`), Light `AppColors.borderLight` (`#E2E8F0`).
   - Status Semantics: Success `AppColors.statusSuccess` (`#2E7D32`), Warning `AppColors.statusWarning` (`#ED6C02`), Error `AppColors.statusError` (`#D32F2F`), Info `AppColors.statusInfo` (`#0288D1`).
-- **Typography**: Use `AppTypography` (`lib/app/theme/app_typography.dart`). Never instantiate raw `TextStyle(fontFamily: ...)` or arbitrary sizes.
+- **Typography**: Use `AppTypography` (`lib/app/theme/app_typography.dart`). Never instantiate raw `TextStyle(fontFamily: ...)` or arbitrary sizes inside app shell screens (note: `PrintableInvoiceSheet` uses a controlled fixed 820px white paper layout for crisp `Invoice.png` print/export parity).
 - **Spacing**: Use `AppSpacing` (`lib/app/theme/app_spacing.dart`). Standard card padding `AppSpacing.cardPadding` (16.0), inner gap `AppSpacing.md` (12.0).
 - **Cards & Badges**: Wrap cards in `PitCard`. Use `StatusBadge` for state indicators.
 - **Antislop Rules**:
-  - No em dashes (`—`) in user-facing copy. Use comma, colon, or parentheses.
-  - No template 3-card copy-paste or fake terminal blocks.
-  - High contrast (WCAG AA 4.5:1 minimum).
-  - All interactive elements must trigger functional mutations or navigation.
+  - No em dashes in user-facing UI copy. Use comma, colon, hyphen, or parentheses.
+  - High contrast (WCAG AA 4.5:1 text / 3:1 non-text minimum).
+  - Minimum 44x44px touch targets on interactive buttons and controls.
+  - Real loading, empty, and error states on every view. Zero mock/hardcoded domain data.
 
-## 2. Navigation & Layout Strict Rules (M7 Optimized)
+## 2. Navigation & Layout Strict Rules
 - **No Custom Scaffolds/Navbars**: Every screen MUST use `ResponsiveRoleScaffold` with canonical `RoleNavigation`.
 - **Mobile Bottom Navigation Bar Capped at 4 Items**:
-  - To prevent layout overflow and squished icons on mobile screens down to 320px, `BottomNavigationBar` MUST contain at most 4 primary items:
-    - **Admin Mobile (4 items)**: Overview (`/admin`), Workshop Floor (`/admin/floor`), Bookings (`/admin/bookings`), Invoices (`/admin/invoices`).
-    - **Mechanic Mobile (4 items)**: My Work (`/mechanic`), Active Workspace (`/mechanic/operation`), Inspection (`/mechanic/inspection`), Earnings (`/mechanic/earnings`).
-    - **Customer Mobile (4 items)**: My Garage (`/customer/garage`), Book Service (`/customer/book-service`), Live Tracking (`/customer/tracking`), Invoices (`/customer/invoices`).
-  - All supplementary screens remain fully accessible on mobile via `_buildMobileDrawer` (opened via the menu icon button in the app bar) and on desktop (>=900px) via the permanent sidebar navigation rail.
-- **Universal Notification Center**: All roles access `NotificationBellButton` in `ResponsiveRoleScaffold.actions`.
-- **Profile Navigation**: Tapping the user avatar in either the mobile app bar or desktop header MUST navigate to `/profile`.
+  - **Admin Mobile (4 items)**: Overview (`/admin`), Workshop Floor (`/admin/floor`), Bookings (`/admin/bookings`), Invoices (`/admin/invoices`).
+  - **Mechanic Mobile (4 items)**: My Work (`/mechanic`), Active Workspace (`/mechanic/operation`), Inspection (`/mechanic/inspection`), Earnings (`/mechanic/earnings`).
+  - **Customer Mobile (4 items)**: My Garage (`/customer/garage`), Book Service (`/customer/book-service`), Live Tracking (`/customer/tracking`), Invoices (`/customer/invoices`).
+  - All supplementary screens stay accessible on mobile via the drawer and on desktop (`>=900px`) via the sidebar rail.
+- **Universal Notification Center**: All role screens (including QC & Handover) include `NotificationBellButton` in `ResponsiveRoleScaffold.actions`.
+- **Profile Navigation**: Tapping the user avatar navigates to `/profile`.
 
-## 3. Financial & Metrics Standard
+## 3. Financial, Tax (PPN) & Metrics Standard
 - **Integer Cents**: All monetary amounts stored and computed as `BIGINT` cents. No floating-point math.
 - **Formatting**: Always format via `CurrencyFormatter.formatIdr(cents)`. Example: `15000000` -> `"Rp 150.000"`.
-- **Revenue Distinction**: Always cleanly separate settled payments (`payments.amount_cents` with `payment_status = 'completed'`) from outstanding receivables (`invoices.outstanding_balance_cents`).
+- **Dynamic Tax Rate (PPN %)**:
+  - Workshop default tax rate lives in `public.workshop_settings.tax_percent` (editable by Admin via `update_workshop_settings` RPC).
+  - Invoice generation defaults `p_tax_percent` from `workshop_settings.tax_percent` and allows per-invoice Admin override before finalizing.
+  - Never hardcode `'11%'` or `'11% PPN'` in UI widgets; always display live `${formatTaxPercent(taxPercent)}% PPN`.
+- **Timezone Metrics Windowing**: Daily & monthly reporting RPCs (`get_workshop_daily_metrics`, `get_workshop_monthly_metrics`) evaluate dates in `Asia/Jakarta` (WIB) and return `completed_orders` alongside KPI aggregates.
+- **Revenue Distinction**: Separate settled payments (`payments.amount_cents`, `payment_status = 'completed'`) from outstanding receivables (`invoices.outstanding_balance_cents`).
 
-## 4. Auth & Recovery Contract (PKCE Link Workaround)
-- Supabase sends password reset links formatted as `http://127.0.0.1:3000/?code=<uuid>`.
-- The root router intercepts any `code` query parameter on landing, calls `Supabase.client.auth.exchangeCodeForSession(code)`, and routes to `/reset-password?code=<uuid>`.
-- The `ResetPasswordScreen` renders the new password form, validates minimum length and confirmation match, and calls `Supabase.client.auth.updateUser(UserAttributes(password: newPassword))` to update credentials cleanly.
+## 4. Invoice Print & Image Export Contract (M8)
+- **Visual Template**: `PrintableInvoiceSheet` matches `docs/Invoice.png` on a white print surface (`#FFFFFF`, `#111827` primary text, `#E5E7EB` header fills, `#9CA3AF`/`#111827` rules) hydrated by `get_invoice_export_payload(p_invoice_id)`.
+- **Export & Print Capabilities**:
+  - `EXPORT PNG`: Rasterizes `RepaintBoundary` (`pixelRatio >= 2.0`), downloads `.png` on Web (`package:web`) and opens native share/save sheet (`path_provider` + `share_plus`) on mobile.
+  - `EXPORT JPG`: Encodes PNG bytes via `package:image` to JPG (`quality: 92`), downloads/shares `.jpg`.
+  - `PRINT`: Wraps rendered invoice PNG onto A4 PDF (`package:pdf`) and launches native print dialog (`Printing.layoutPdf` via `package:printing`) on both Phone and Web.
+- **Availability**: Enabled on all non-cancelled invoices in Admin Billing & Customer Billing (unpaid invoices display `PAYMENT METHOD : TEMPO`).
 
-## 5. Responsive Viewport Standards
-- **Lowest Mobile Width (320px)**: Zero horizontal scrolling or `RenderFlex` overflow. All text scales properly without collision.
-- **Standard Mobile (375px & 425px)**: Fluid card grids and responsive wrapping for metric badges.
-- **Tablet (768px)**: Adaptive column grids (2-column cards, collapsible metrics).
-- **Desktop (>=900px - 1024px+)**: Dual-pane layouts with persistent left sidebar navigation and desktop top bar.
+## 5. Auth & Shared Repository Contracts
+- **Signup Self-Healing**: `handle_new_user()` trigger and `ensure_customer_record()` RPC ensure every customer account has a `public.customers` row. Client `AuthRepository` never writes nonexistent columns to `public.profiles`.
+- **Dispatch Contract**: `ServiceOperationsRepository.dispatchOperations` accepts `helperMechanicIds` (`List<String>`) forwarding `p_helper_mechanic_ids`, and tasks may carry `estimate_item_id`.
+- **Compensation Contract**: `MechanicCompensationRepository` provides `fetchProfiles()` (all mechanics), `fetchAllocationsForMechanic()`, `fetchAllEarningAllocations()`, and `markEarningPaid(earningId)`.
+- **Additional Inspection Contract**: Admin can assign follow-up inspections via `create_additional_inspection` RPC.
 
-## 6. Multi-Agent Isolation Boundaries (M7)
-- **Profile & Auth Worktree**: Owns `lib/features/profile/` and `lib/features/auth/presentation/screens/reset_password_screen.dart`.
-- **Responsive Navigation Worktree**: Owns `lib/shared/navigation/` and `lib/shared/widgets/responsive_role_scaffold.dart`.
-- **Seed & Verification Worktree**: Owns `test_e2e/` and verification runners.
-- **Zero Mock Policy**: All features MUST query and mutate live Supabase PostgreSQL backend (`kxvoeqwelcmcvdfwxduu`).
-- **Handoff Output**: Every subagent MUST write `<feature>/HANDOFF.md` upon completion.
+## 6. M8 Multi-Agent Worktree Isolation Boundaries
+Subagents MUST NOT modify `app_router.dart`, `role_navigation.dart`, `pitmate_theme.dart`, `pubspec.yaml`, `supabase/migrations/`, or other worktrees' files:
+- **Worktree 1 (`feature/m8-invoice-export`)**: `lib/features/invoices/`, `test/unit/invoices/`, `test/widget/invoices/` -> writes `lib/features/invoices/HANDOFF.md`.
+- **Worktree 2 (`feature/m8-admin-intake-floor`)**: `lib/features/auth/`, `lib/features/admin/`, `lib/features/bookings/`, `lib/features/inventory/`, `lib/features/workshop/`, `test/widget/admin/`, `test/widget/bookings/`, `test/widget/auth/` -> writes `lib/features/admin/HANDOFF.md`.
+- **Worktree 3 (`feature/m8-mechanic-flow`)**: `lib/features/mechanic/`, `lib/features/service_operations/`, `lib/features/inspections/`, `test/widget/mechanic/` -> writes `lib/features/mechanic/HANDOFF.md`.
+- **Worktree 4 (`feature/m8-qc-handover-reports-customer`)**: `lib/features/quality_control/`, `lib/features/handover/`, `lib/features/reports/`, `lib/features/reminders/`, `lib/features/customer_tracking/`, `lib/features/customers/`, `test/widget/{quality_control,handover,reports,reminders,customer_tracking,customers}/` -> writes `lib/features/handover/HANDOFF.md`.
+- **Zero Mock Policy**: All screens and repositories hit live Supabase PostgreSQL (`kxvoeqwelcmcvdfwxduu`).

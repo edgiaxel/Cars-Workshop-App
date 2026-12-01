@@ -9,16 +9,49 @@ class MechanicCompensationRepository {
 
   SupabaseClient get _supabase => _client ?? Supabase.instance.client;
 
-  /// Fetches all mechanic compensation profiles with joined profile metadata.
+  /// Fetches all mechanics (from profiles) merged with any configured compensation profiles.
   Future<List<MechanicCompensationProfile>> fetchProfiles() async {
-    final response = await _supabase
+    final mechanicsResponse = await _supabase
+        .from('profiles')
+        .select('id, full_name, updated_at')
+        .eq('role', 'mechanic')
+        .order('full_name', ascending: true);
+
+    final profilesResponse = await _supabase
         .from('mechanic_compensation_profiles')
         .select('*, profiles!mechanic_id(full_name)')
         .order('updated_at', ascending: true);
 
-    return (response as List)
-        .map((row) => MechanicCompensationProfile.fromJson(row as Map<String, dynamic>))
-        .toList();
+    final byMechanicId = <String, MechanicCompensationProfile>{};
+    for (final row in (profilesResponse as List)) {
+      final p = MechanicCompensationProfile.fromJson(row as Map<String, dynamic>);
+      byMechanicId[p.mechanicId] = p;
+    }
+
+    final merged = <MechanicCompensationProfile>[];
+    for (final row in (mechanicsResponse as List)) {
+      final m = row as Map<String, dynamic>;
+      final id = m['id'] as String;
+      final existing = byMechanicId.remove(id);
+      if (existing != null) {
+        merged.add(existing);
+      } else {
+        merged.add(
+          MechanicCompensationProfile(
+            mechanicId: id,
+            baseSalaryCents: 0,
+            incentivePercentage: 15.0,
+            updatedAt: m['updated_at'] != null
+                ? DateTime.parse(m['updated_at'] as String)
+                : DateTime.now(),
+            mechanicName: m['full_name'] as String? ?? 'Technician',
+            isConfigured: false,
+          ),
+        );
+      }
+    }
+    merged.addAll(byMechanicId.values);
+    return merged;
   }
 
   /// Updates a mechanic's salary and incentive settings.
@@ -40,13 +73,33 @@ class MechanicCompensationRepository {
   Future<List<MechanicEarningAllocation>> fetchAllocationsForMechanic(String mechanicId) async {
     final response = await _supabase
         .from('mechanic_earning_allocations')
-        .select('*, mechanic_earnings!earning_id(task_id, service_order_id, service_orders!service_order_id(order_number), service_order_tasks!task_id(title))')
+        .select('*, mechanic_earnings!earning_id(status, task_id, service_order_id, service_orders!service_order_id(order_number), service_order_tasks!task_id(title))')
         .eq('mechanic_id', mechanicId)
         .order('created_at', ascending: false);
 
     return (response as List)
         .map((row) => MechanicEarningAllocation.fromJson(row as Map<String, dynamic>))
         .toList();
+  }
+
+  /// Fetches all incentive allocations across all mechanics for Admin payroll review.
+  Future<List<MechanicEarningAllocation>> fetchAllEarningAllocations() async {
+    final response = await _supabase
+        .from('mechanic_earning_allocations')
+        .select('*, profiles!mechanic_id(full_name), mechanic_earnings!earning_id(status, task_id, service_order_id, service_orders!service_order_id(order_number), service_order_tasks!task_id(title))')
+        .order('created_at', ascending: false);
+
+    return (response as List)
+        .map((row) => MechanicEarningAllocation.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Marks an approved/accrued mechanic earning pool as paid (Admin-only).
+  Future<void> markEarningPaid(String earningId) async {
+    await _supabase.rpc(
+      'mark_mechanic_earning_paid',
+      params: {'p_earning_id': earningId},
+    );
   }
 
   /// Fetches all payroll adjustments (optionally filtered by mechanic).

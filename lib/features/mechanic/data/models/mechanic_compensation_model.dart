@@ -10,6 +10,7 @@ class MechanicCompensationProfile {
   // Joined profile fields
   final String? mechanicName;
   final String? mechanicEmail;
+  final bool isConfigured;
 
   const MechanicCompensationProfile({
     required this.mechanicId,
@@ -19,6 +20,7 @@ class MechanicCompensationProfile {
     required this.updatedAt,
     this.mechanicName,
     this.mechanicEmail,
+    this.isConfigured = true,
   });
 
   factory MechanicCompensationProfile.fromJson(Map<String, dynamic> json) {
@@ -47,8 +49,9 @@ class MechanicCompensationProfile {
       updatedAt: json['updated_at'] != null
           ? DateTime.parse(json['updated_at'] as String)
           : DateTime.now(),
-      mechanicName: name,
+      mechanicName: name ?? (json['full_name'] as String?),
       mechanicEmail: email,
+      isConfigured: json['is_configured'] as bool? ?? true,
     );
   }
 }
@@ -62,9 +65,11 @@ class MechanicEarningAllocation {
   final String roleInTask;
   final DateTime createdAt;
 
-  // Joined fields from earning/task/order
+  // Joined fields from earning/task/order/profile
   final String? taskTitle;
   final String? orderNumber;
+  final String? earningStatus;
+  final String? mechanicName;
 
   const MechanicEarningAllocation({
     required this.id,
@@ -76,6 +81,8 @@ class MechanicEarningAllocation {
     required this.createdAt,
     this.taskTitle,
     this.orderNumber,
+    this.earningStatus,
+    this.mechanicName,
   });
 
   bool get isLead => roleInTask == 'lead';
@@ -83,15 +90,22 @@ class MechanicEarningAllocation {
   factory MechanicEarningAllocation.fromJson(Map<String, dynamic> json) {
     String? title;
     String? orderNum;
+    String? status;
+    String? mechName;
 
     if (json['mechanic_earnings'] is Map<String, dynamic>) {
       final e = json['mechanic_earnings'] as Map<String, dynamic>;
+      status = e['status'] as String?;
       if (e['service_order_tasks'] is Map<String, dynamic>) {
         title = e['service_order_tasks']['title'] as String?;
       }
       if (e['service_orders'] is Map<String, dynamic>) {
         orderNum = e['service_orders']['order_number'] as String?;
       }
+    }
+
+    if (json['profiles'] is Map<String, dynamic>) {
+      mechName = json['profiles']['full_name'] as String?;
     }
 
     final rawSplit = json['split_percentage'] ?? json['share_percentage'];
@@ -103,12 +117,14 @@ class MechanicEarningAllocation {
       mechanicId: json['mechanic_id'] as String? ?? '',
       allocatedCents: (json['allocated_cents'] as num?)?.toInt() ?? 0,
       sharePercentage: splitVal,
-      roleInTask: json['role_in_task'] as String? ?? 'lead',
+      roleInTask: json['role_in_task'] as String? ?? (splitVal >= 50.0 ? 'lead' : 'helper'),
       createdAt: json['created_at'] != null
           ? DateTime.parse(json['created_at'] as String)
           : DateTime.now(),
       taskTitle: title,
       orderNumber: orderNum,
+      earningStatus: status,
+      mechanicName: mechName,
     );
   }
 }
