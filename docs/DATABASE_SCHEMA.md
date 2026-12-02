@@ -36,6 +36,7 @@ Tables and schema migrations are introduced incrementally per milestone based on
 | **M5** | Invoicing & Finance | `invoices`, `invoice_items`, `payments` | **Implemented & Verified** |
 | **M6** | Customer Portal & Notifications | `notifications`, `notification_events`, `maintenance_reminders` | **Implemented & Verified** |
 | **M7** | Integration & Release | Full workflow integration, profile management, responsive viewports (320px-1280px), zero mock validation | **Implemented & Verified** |
+| **M8** | Invoice Export & Lifecycle Hardening | `workshop_settings` branding, `get_invoice_export_payload`, `ensure_customer_record`, `create_additional_inspection`, `mark_mechanic_earning_paid`, `create_maintenance_reminder`, WIB reports, inventory RPC fixes | **Implemented & Verified** |
 
 ---
 
@@ -975,6 +976,36 @@ Aggregates completed orders count, gross settled revenue, parts COGS, labor reve
 
 ### 8.3.9 `public.get_customer_service_tracking(p_customer_id UUID, p_order_id UUID)`
 Sanitized customer vehicle tracking summary returning active order stage, 8-stage progress index, itemized customer tasks, and transparent inspection findings.
+
+---
+
+# 9. Milestone M8: Invoice Export, Lifecycle Hardening & Refinements
+
+Introduced via migrations:
+- `supabase/migrations/20261202000000_m8_refinements_invoice_export_and_lifecycle.sql`
+- `supabase/migrations/20261202010000_fix_inventory_transactions_rpcs.sql`
+- `supabase/migrations/20261202020000_fix_get_invoice_export_payload.sql`
+
+## 9.1 Schema & RLS Additions
+- **`public.workshop_settings`:** Extended with branding/invoice template columns (`workshop_name`, `workshop_address`, `workshop_phone`, `warranty_notes`, `footer_note`) alongside `tax_percent`.
+- **`public.mechanic_earnings`:** Added RLS policy `"Mechanics view own earnings"` (`SELECT` where `mechanic_id = auth.uid()`) so technicians inspect their own accrued and paid incentives cleanly.
+
+## 9.2 Added & Updated M8 Functions / RPCs
+- `public.update_workshop_settings(...)`: Updates workshop branding fields and default `tax_percent` (admin only).
+- `public._safe_notify(...)`: Fail-safe notification emitter used inside multi-step lifecycle RPCs.
+- `public.handle_new_user()` & `public.ensure_customer_record()`: Auto-provisions customer records upon registration/login if missing.
+- `public.mark_mechanic_earning_paid(p_earning_id UUID)`: Admin settlement transition marking individual incentive allocations paid.
+- `public.create_service_order_intake(...)`: Hardened bay lock validation during customer/booking check-in.
+- `public.dispatch_order_operations(...)`: Added `p_helper_mechanic_ids` team support and `estimate_item_id` task linkage.
+- `public.create_additional_inspection(...)`: Allows Admin to assign follow-up/supplementary inspections from additional findings.
+- `public.submit_order_for_qc(...)` & `public.record_qc_result(...)`: QC readiness checks, rework return notifications, and closure handoff transition.
+- `public.generate_service_order_invoice(...)`: Multi-estimate / package-safe invoice calculation supporting dynamic `p_tax_percent` override from `workshop_settings.tax_percent`.
+- `public.get_invoice_export_payload(p_invoice_id UUID)`: Returns structured JSON payload (workshop header, work order & vehicle metadata, itemized services with mechanic names, itemized spareparts, PPN/discount/payment totals, latest payment method or `TEMPO`, warranty notes, next service reminder, Customer/Admin names) for `PrintableInvoiceSheet` rendering; ownership-enforced for Admin and matching Customer (`20261202020000` fixed `ORDER BY` alias on payment subquery).
+- `public.record_invoice_payment(...)`: Ownership-verified payment recording with cash tendered & change calculation.
+- `public.record_vehicle_handover(...)`, `public.generate_service_order_reminders(...)`, `public.create_maintenance_reminder(...)`, `public.dismiss_maintenance_reminder(...)`, `public.process_due_reminders()`: Handover closure (`status = 'closed'`), bay release, auto 6-month / +10,000 KM reminders, and manual Admin reminder creation.
+- `public.get_workshop_daily_metrics(...)` & `public.get_workshop_monthly_metrics(...)`: `Asia/Jakarta` (WIB) date windowing plus `completed_orders` list for Reports & Analytics.
+- `public.consume_and_return_parts(...)` & `public.reject_part_request(...)` (`20261202010000`): Fixed `inventory_transactions` insert columns (`quantity_change`, `balance_after_on_hand`, `balance_after_reserved`, `reason`).
+
 
 
 

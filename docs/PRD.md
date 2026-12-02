@@ -556,14 +556,15 @@ Completed operations undergo final verification.
 **Priority:** P0
 
 **Acceptance criteria:**
-- [ ] Final invoice reflects completed authorized work.
-- [ ] Deposits are deducted.
-- [ ] Outstanding balances are calculated.
-- [ ] Cash payment calculates change.
-- [ ] QRIS, card and bank transfer can be recorded as simulated external settlements.
-- [ ] Customer can complete simulated payment through the portal.
-- [ ] Payment references are unique.
-- [ ] Receipts can be viewed and printed.
+- [x] Final invoice reflects completed authorized work.
+- [x] Deposits are deducted.
+- [x] Outstanding balances are calculated.
+- [x] Cash payment calculates change.
+- [x] QRIS, card and bank transfer can be recorded as simulated external settlements.
+- [x] Customer can complete simulated payment through the portal.
+- [x] Payment references are unique.
+- [x] Receipts can be viewed, exported as PNG/JPG matching the workshop template (`docs/Invoice.png`), and printed on mobile and web.
+- [x] Configurable workshop default PPN tax rate (`workshop_settings.tax_percent`) and per-invoice tax override.
 - [ ] Refunds and corrections require authorization and audit records.
 
 ## F-016 — Mechanic Compensation
@@ -571,13 +572,13 @@ Completed operations undergo final verification.
 **Priority:** P0
 
 **Acceptance criteria:**
-- [ ] Monthly base salary is configurable.
-- [ ] Incentives are defined per service operation.
-- [ ] Multiple contributors can split incentive pools.
-- [ ] Only approved completed work qualifies for incentives.
-- [ ] Adjustments are auditable.
-- [ ] Mechanics can view their own earnings.
-- [ ] Payroll calculations do not alter invoice totals.
+- [x] Monthly base salary is configurable.
+- [x] Incentives are defined per service operation.
+- [x] Multiple contributors (Lead + Helpers) can split incentive pools.
+- [x] Only approved completed work qualifies for incentives.
+- [x] Adjustments are auditable and admins can mark accrued earnings paid.
+- [x] Mechanics can view their own earnings via RLS-scoped ledger.
+- [x] Payroll calculations do not alter invoice totals.
 
 ## F-017 — Notifications
 
@@ -642,6 +643,18 @@ Completed operations undergo final verification.
 - [x] Users can change their account password with validation and confirmation.
 - [x] Mobile bottom navigation bar is capped at a maximum of 4 primary destinations per role to prevent crowding on small screens (down to 320px); additional views remain accessible via the navigation drawer.
 - [x] Password recovery links (`?code=<uuid>`) delivered by Supabase Auth are intercepted on initial app load and routed to `/reset-password?code=<uuid>`.
+
+---
+
+## F-022 — Printable Invoice Export & Full Lifecycle Hardening (Milestone M8)
+
+**Priority:** P0 for Milestone M8.
+
+**Acceptance criteria:**
+- [x] Invoice preview and export (`PrintableInvoiceSheet`, `InvoiceExportPreviewDialog`) renders the standardized workshop template matching `docs/Invoice.png` with separate service and sparepart tables, dynamic PPN %, payment status/method (`TEMPO` when unpaid), warranty terms, next service reminder, and Customer/Admin signatures.
+- [x] Users (Admin & Customer) can export invoices as `.png` and `.jpg` images and invoke A4 system printing (`Printing.layoutPdf`) on both Web and Mobile.
+- [x] Customer signup and login self-heal missing `public.customers` records; Admin can edit customers, add customer vehicles, and manually schedule bookings for existing customers.
+- [x] Multi-mechanic dispatch (`Lead` + `Helper` + per-task), persistent task checklists across Start/Pause/Resume/Complete, follow-up inspections (`create_additional_inspection`), handover completion with history + automatic reminders, WIB daily/monthly completed order reports, and Customer completed service history are verified end-to-end.
 
 ---
 

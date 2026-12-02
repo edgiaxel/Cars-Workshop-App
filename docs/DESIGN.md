@@ -866,17 +866,22 @@ Rejected work must have a recorded outcome.
 
 Show:
 
-- Invoice reference.
-- Amount due.
-- Deposit already paid.
-- Remaining balance.
-- Available simulated payment methods.
+- Invoice reference, PPN percentage (`${formatTaxPercent(taxPercent)}%`), payment status (`TEMPO` if unpaid, else settlement method).
+- Amount due, deposit already paid, remaining balance.
+- Available simulated payment methods (Admin Cash w/ tendered & change calculation, Customer QRIS / Card / Bank Transfer).
+- Printable & exportable invoice preview (`PrintableInvoiceSheet` matching `docs/Invoice.png`) supporting `EXPORT PNG`, `EXPORT JPG`, and Phone/Web A4 `PRINT`.
 
 Cash is recorded at the workshop by admin.
 
 For QRIS, card and bank transfer, provide a clearly labeled simulated settlement flow.
 
 Never imply that an actual payment gateway has been connected.
+
+### Handover, Reports & Customer Tracking Additions (M8)
+
+- Admin Handover (`/admin/handover`) provides `Verify All`, `COMPLETE HANDOVER & FINISH SERVICE`, and automatic transition into `Handover History`.
+- Admin Reports (`/admin/reports`) renders `COMPLETED & HANDED OVER ORDERS` and WIB date/month switchers in Daily Operations and Monthly Financials.
+- Customer Live Tracking (`/customer/tracking`) supports multi-order switching and displays `COMPLETED SERVICE HISTORY`.
 
 ---
 

@@ -22,6 +22,43 @@ Do not record planned functionality as completed.
 
 ---
 
+# [1.7.0-m8] — 2026-12-02
+
+### Added
+- **Printable Invoice Template & Multi-Channel Export (`docs/Invoice.png` Parity):**
+  - Built `PrintableInvoiceSheet`, `InvoiceExportPreviewDialog`, and `InvoiceExportService` (`lib/features/invoices/`) matching the Bengkel Mobil NS reference layout (`docs/Invoice.png`).
+  - Added hi-res `EXPORT PNG`, `EXPORT JPG`, and cross-platform Phone/Web A4 `PRINT` (`Printing.layoutPdf` via `package:pdf` and `package:printing`) with conditional Web download (`package:web`) and IO native share (`path_provider` + `share_plus`).
+  - Added backend hydration RPC `get_invoice_export_payload(p_invoice_id)` (hardened in `20261202020000_fix_get_invoice_export_payload.sql`).
+- **Editable Workshop Settings & Dynamic PPN Tax:**
+  - Added workshop branding columns (`workshop_name`, `workshop_address`, `workshop_phone`, `warranty_notes`, `footer_note`) to `public.workshop_settings` and `update_workshop_settings` RPC.
+  - Added per-invoice editable `PPN TAX (%)` override in Invoice Generator and dynamic `${formatTaxPercent(taxPercent)}% PPN` labels across Admin Invoices, Admin Estimate Builder, and Customer Estimates/Invoices.
+- **Customer & Booking Dispatch Enhancements:**
+  - Added Edit Customer and Add Vehicle actions (`_AdminEditCustomerSheet`) on `AdminCustomersScreen`.
+  - Added Admin Manual Booking sheet (`_AdminNewBookingSheet`) on `AdminBookingsScreen` and available bay filtering on `CustomerIntakeModal`.
+  - Added bay maintenance toggles and status quick actions on `AdminWorkshopFloorScreen`.
+- **Multi-Mechanic Dispatch, Additional Inspections & Compensation:**
+  - Upgraded `DispatchOperationsModal` with Lead + Helper mechanic chips and per-task assignment (`dispatch_order_operations` with `p_helper_mechanic_ids`).
+  - Added `service_order_additional_findings` triage, `ASSIGN ADDITIONAL INSPECTION` (`create_additional_inspection` RPC), and `CREATE SUPPLEMENTARY ESTIMATE` on `AdminInspectionReviewScreen`.
+  - Added `FINISH & SUBMIT INSPECTION` CTA + `MARK ALL 5 CATEGORIES GOOD` + multi-inspection selector on `InspectionWorkspaceScreen`.
+  - Enabled all mechanics (configured or unconfigured) and added `ACCRUED & APPROVED OPERATION INCENTIVES` ledger + `MARK PAID` (`mark_mechanic_earning_paid` RPC) on `AdminMechanicEarningsScreen`.
+- **QC, Handover Completion, WIB Reports, Reminders & Customer History:**
+  - Added `NotificationBellButton` and `PASS ALL 5 CHECKS` on `AdminQcScreen` and `AdminHandoverScreen`.
+  - Fixed Handover active invoice/order join, added `COMPLETE HANDOVER & FINISH SERVICE` closure -> History tab + automatic reminder generation (`generate_service_order_reminders`).
+  - Added `COMPLETED & HANDED OVER ORDERS` list and WIB (`Asia/Jakarta`) date/month switchers on `AdminReportsScreen`.
+  - Added Admin `NEW REMINDER` modal (`create_maintenance_reminder` RPC) on `AdminRemindersScreen` and multi-order selector + `COMPLETED SERVICE HISTORY` on `CustomerTrackingScreen`.
+- **Comprehensive 3-Role E2E Suite:**
+  - Added `test_e2e/m8_full_e2e_test.js` testing all 19 concurrent Admin, Mechanic (1 & 2), and Customer workflows end-to-end against live Supabase, plus responsive 375px mobile audit.
+
+### Fixed
+- **Customer Registration & Profile Schema Queries:** Fixed `AuthRepository` metadata signup/OTP flow with `ensure_customer_record()` RPC and `BookServiceScreen` self-healing fallback; fixed `AdminInspectionReviewScreen` `_fetchActiveMechanics` to query `phone_number` instead of nonexistent `profiles.email` column.
+- **Disappearing Task Checklists:** Fixed `OperationWorkspaceScreen` losing task checklists across `START OPERATION`, `PAUSE`, `RESUME`, and `COMPLETE WORK` transitions (`_loadTask(overrideTaskId: ...)`).
+- **Raw Cents in Consumption Ledger:** Fixed 100x IDR display error on `OperationWorkspaceScreen` consumptions (`CurrencyFormatter.formatIdr(c.totalCostCents)`).
+- **Inventory Cost Edit, Search Race & RPC Schema:** Fixed `InventoryRepository` `purchaseCostCents` update, added `_loadRequestSeq` stale-response guard on `AdminInventoryScreen`, fitted 1280px `DataTable` action buttons cleanly, and fixed `inventory_transactions` insert columns in `consume_and_return_parts` and `reject_part_request` (`20261202010000_fix_inventory_transactions_rpcs.sql`).
+- **Mechanic Earnings Visibility:** Added `"Mechanics view own earnings"` RLS policy on `public.mechanic_earnings` and fixed `MechanicEarningsScreen` order/task/status display.
+- **Booking Search Persistence:** Retained `AdminBookingsScreen` `_searchController` filter across `_loadBookings()` refreshes.
+
+---
+
 # [1.6.0-m7] — 2026-11-24
 
 ### Added

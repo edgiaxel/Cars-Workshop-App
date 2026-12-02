@@ -9,6 +9,7 @@
 ---
 **Important:** Dont replace these, this is my template prompt.
 
+```
 [antislop](slashCommand;antislop) [antislop-ui](slashCommand;antislop-ui) [antislop-code](slashCommand;antislop-code) [antislop-human](slashCommand;antislop-human) [antislop-layoutmobile](slashCommand;antislop-layoutmobile)
 
 [caveman](slashCommand;caveman)[ultracave](slashCommand;ultracave) be brief, use less token.
@@ -32,10 +33,10 @@ Role: **Main Orchestrator** managing a multi-agent Git worktree workflow. Execut
    - Update necessary documentation and remove temporary worktrees.
    - Write a concise HANDOFF.md for each milestone summarizing completed features, DB/API contracts, touched files, and next-milestone readiness for the next fresh session.
 
-### Current Milestone Target:
-[PASTE MILESTONE DESCRIPTION / GOAL HERE]
-
 Remember check again to make sure theres a shared contract before doing the execution, each subagents can execute with the same rule, dont invent different rule from one another, make sure each subagents know each other what they do and you as the main orchestrator need to know what each subagents did. You as the orchestrator act as the audit to see works for each subagents and check their work if its aligned with the current project. If not you are alllowed to edit/fix/change so every work synced wth the current project.
+
+### Current Milestone Target:
+```
 
 ---
 
@@ -58,11 +59,15 @@ Customers, mechanics and administrators use one integrated application with role
 - M2 Customer Intake & Diagnosis: Complete (116/116 tests passing, Playwright E2E verified).
 - M3 Workshop Operations: Complete (123/123 tests passing, Playwright E2E verified).
 - M4 Inventory & Cost Management: Complete (137/137 tests passing, Playwright E2E verified).
-- Next: M5 Completion & Finance.
+- M5 Completion & Finance: Complete (191/191 tests passing, Playwright E2E verified).
+- M6 Communication & Customer Portal: Complete (191+ tests passing, live Realtime verified).
+- M7 Integration & Release: Complete (216/216 tests passing, 320px–1280px Playwright E2E verified).
+- M8 Printable Invoice Export, Lifecycle Hardening & Full E2E Audit: Complete (266/266 tests passing, 19/19 concurrent 3-role Playwright E2E flows passing against live Supabase, Web & Android APK built).
+- Next: Production release sign-off / M9 feature extensions.
 
 ## Next action
 
-Begin Milestone M5 Completion & Finance planning.
+Review M8 deliverables and `docs/HANDOFF_M8.md` for release or next milestone planning.
 
 ## Related documents
 
@@ -71,6 +76,7 @@ Begin Milestone M5 Completion & Finance planning.
 - `ARCHITECTURE.md`
 - `DATABASE_SCHEMA.md`
 - `TESTING.md`
+- `HANDOFF_M8.md`
 
 ---
 
@@ -83,9 +89,10 @@ Begin Milestone M5 Completion & Finance planning.
 | M2 | Customer Intake & Diagnosis | Complete intake-to-estimate workflow | Complete |
 | M3 | Workshop Operations | Dispatch and mechanic execution | Complete |
 | M4 | Inventory & Cost Management | Operational stock and service costing | Complete |
-| M5 | Completion & Finance | QC, invoice, payment and handover | Not started |
-| M6 | Communication & Customer Portal | Real-time notifications and reminders | Not started |
-| M7 | Integration & Release | Fully tested workshop application | Not started |
+| M5 | Completion & Finance | QC, invoice, payment and handover | Complete |
+| M6 | Communication & Customer Portal | Real-time notifications and reminders | Complete |
+| M7 | Integration & Release | Profile editing, 4-item mobile nav, PKCE recovery | Complete |
+| M8 | Refinements, Invoice Export & Full E2E | `Invoice.png` PNG/JPG/Print export, editable PPN, end-to-end fixes & 19-flow 3-role E2E | Complete |
 
 ---
 
@@ -928,17 +935,36 @@ The application passes its defined acceptance and regression tests (216/216 pass
 
 ---
 
+# M8 — Printable Invoice Export, Lifecycle Hardening & Full 3-Role E2E
+
+**Outcome:** Every core Admin, Mechanic, and Customer workflow operates end-to-end against live Supabase PostgreSQL, including `docs/Invoice.png`-faithful PNG/JPG/A4-Print invoice export and configurable PPN tax.
+
+### Tasks
+
+- [x] Implement `PrintableInvoiceSheet` matching `docs/Invoice.png` layout, hydrated by `get_invoice_export_payload`.
+- [x] Implement `InvoiceExportService` supporting PNG export, JPG export, and cross-platform Phone/Web A4 print (`Printing.layoutPdf`).
+- [x] Add workshop settings branding & configurable default `tax_percent` (`update_workshop_settings` RPC) plus per-invoice editable PPN tax rate (`PPN TAX (%)`), removing all hardcoded 11% tax copy.
+- [x] Fix signup/customer auto-provisioning (`handle_new_user`, `ensure_customer_record`, `BookServiceScreen` self-healing fallback).
+- [x] Add Admin customer Edit, Add Vehicle (`_AdminEditCustomerSheet`), Manual New Booking (`_AdminNewBookingSheet`), available bay filtering, bay maintenance toggles, Inventory purchase cost edit, Inventory search race guard (`_loadRequestSeq`), and inventory transaction RPC column fixes (`20261202010000`).
+- [x] Enable multi-mechanic dispatch (Lead, Helper chips, per-task assignment), Additional Findings + follow-up inspection assignment (`create_additional_inspection`), Mechanic `FINISH & SUBMIT INSPECTION` CTA, Disappearing Checklists fix across Start/Pause/Resume/Complete, 100x IDR formatting fix, and Mechanic My Earnings RLS (`"Mechanics view own earnings"`) + Admin `MARK PAID` ledger (`mark_mechanic_earning_paid`).
+- [x] Complete QC (`PASS ALL 5 CHECKS` + `NotificationBellButton`), Handover closure (`COMPLETE HANDOVER & FINISH SERVICE` -> History + `generate_service_order_reminders` + bay release), WIB reports (`COMPLETED & HANDED OVER ORDERS` + date/month switchers), Admin `NEW REMINDER`, and Customer multi-order tracking + `COMPLETED SERVICE HISTORY`.
+- [x] Execute full 19-flow concurrent 3-role Playwright E2E suite (`test_e2e/m8_full_e2e_test.js`) passing cleanly with zero JS errors and zero overflow across desktop & 375px mobile, plus Android debug APK build verification.
+
+### M8 Exit Criteria
+
+`flutter analyze` (0 issues), `flutter test` (266/266 passing), `flutter build web --release`, `flutter build apk --debug`, and `node test_e2e/m8_full_e2e_test.js` (19/19 concurrent 3-role E2E flows passing + visual proof verification against `docs/Invoice.png`) all pass cleanly with synchronized canonical docs and `docs/HANDOFF_M8.md`.
+
+---
+
 # 4. Current Focus
 
 ## Current milestone
 
-M0 — Project Preparation.
+M8 — Complete (All M0–M8 Milestones Complete).
 
 ## Why this is next
 
-The product and architecture have been defined, but there is no verified new repository or backend foundation.
-
-We must establish the environment before implementing features.
+Release readiness review or M9 scoping.
 
 ## Dependencies
 
@@ -1007,6 +1033,7 @@ A clean Flutter project that can communicate with the new Supabase environment a
 | 2026-11-20 | Clean-slate development strategy approved |
 | 2026-11-20 | Vertical slices defined |
 | 2026-11-20 | Three-stage seed strategy established |
+| 2026-12-02 | Milestone M8 completed and verified across 266 unit/widget tests, 19-flow 3-role Playwright E2E, Web release & Android debug APK builds |
 
 ---
 

@@ -59,12 +59,12 @@ flutter build apk --debug
 
 # 5. Playwright CLI Localhost Web E2E Verification
 
-For milestone validation, the orchestrator verifies end-to-end user workflows against a running localhost Flutter Web build using the Playwright CLI and automated node scripts (`test_e2e/m7_playwright_test.js`):
+For milestone validation, the orchestrator verifies end-to-end user workflows against a running localhost Flutter Web build using Playwright and automated node scripts (`test_e2e/m7_playwright_test.js` for M7 responsive/recovery matrix, and `test_e2e/m8_full_e2e_test.js` for M8 full 3-role lifecycle E2E):
 
 ### 5.1 Local Server Startup
 ```bash
 # Serve Flutter web release build on port 3000
-python3 -m http.server 3000 --directory build/web
+python3 -m http.server 3000 --bind 127.0.0.1 --directory build/web
 ```
 
 ### 5.2 Responsive Viewport Verification Matrix
@@ -74,12 +74,12 @@ All screens are validated across the following viewports with zero horizontal sc
 | Viewport Category | Width x Height | Status | Notes |
 |---|---|---|---|
 | Compact Mobile | 320px x 640px | **PASSED** | Minimum width (iPhone SE / compact devices). Bottom bar capped at 4 items. |
-| Standard Mobile | 375px x 667px | **PASSED** | Standard mobile portrait. Zero overflow on headers and cards. |
+| Standard Mobile | 375px x 667px / 812px | **PASSED** | Verified in M7 and M8 across Admin, Mechanic, and Customer views. Zero overflow. |
 | Large Mobile | 425px x 800px | **PASSED** | Large mobile portrait. Cards stack responsively. |
 | Tablet | 768px x 1024px | **PASSED** | Tablet portrait. Top navigation bar with drawer access. |
-| Desktop | 1280px x 800px | **PASSED** | Desktop layout. Persistent role sidebar and multi-column grid. |
+| Desktop | 1280px x 800px | **PASSED** | Desktop layout. Persistent role sidebar, full inventory table actions, and printable invoice preview. |
 
-### 5.3 Automated E2E Test Suite Execution
+### 5.3 M7 Automated Responsive & Auth Suite (`test_e2e/m7_playwright_test.js`)
 ```bash
 node test_e2e/m7_playwright_test.js
 ```
@@ -87,12 +87,31 @@ node test_e2e/m7_playwright_test.js
 Verified scenarios:
 1. **Multi-Viewport Responsive Check:** Renders `/login` on 320px, 375px, 425px, 768px, 1280px without overflow.
 2. **PKCE Password Recovery Interception:** Navigates to `http://127.0.0.1:3000/?code=64aa01ae-06bd-4afe-9f53-f0d4229e8319` and verifies automated redirection to `#/reset-password?code=...`.
-3. **Forgot Password Screen:** Verifies email submission flow and confirmation notice.
-4. **Registration Flow:** Validates registration form inputs and customer onboarding.
-5. **Universal Profile Screen (`/profile`):** Verified on both mobile (320px) and desktop (1280px). Confirms presence of Avatar, Name, Email, Phone, Role badge, Verification status, Password change form.
-6. **Role Shells & Mobile Bottom Nav:**
-   - Admin shell on 320px: bottom nav capped at 4 items (Overview, Floor, Bookings, Invoices).
-   - Customer shell on 320px: bottom nav capped at 4 items (Garage, Book Service, Tracking, Invoices).
-   - Mechanic shell on 320px: bottom nav capped at 4 items (My Work, Workspace, Inspection, Earnings).
-   - Drawer verified for secondary views.
+3. **Forgot Password Screen & Registration Flow:** Validates email submission and customer onboarding.
+4. **Universal Profile Screen (`/profile`) & 4-Item Mobile Bottom Nav:** Verified across roles.
+
+### 5.4 M8 Full Concurrent 3-Role End-to-End Suite (`test_e2e/m8_full_e2e_test.js`)
+```bash
+node test_e2e/m8_full_e2e_test.js
+```
+
+Verified across 3 concurrent Playwright browser sessions (Admin, Mechanic 1 -> Mechanic 2, Customer) against localhost `build/web` + live Supabase PostgreSQL (`19/19 steps PASSED`, `0` uncaught JS page errors):
+1. **Flow 1a & 1b:** Customer registration (auto DB record + sign out) & 3 concurrent role sign-ins.
+2. **Flow 2:** Admin Walk-In Customer creation, Customer Edit, and Add Vehicle.
+3. **Flow 3:** Workshop Floor 5-bay readiness & bay maintenance toggle.
+4. **Flow 4:** Inventory population (`M8-OIL-*`, `M8-PAD-*`), WAC stock intake, Purchase Cost Edit, Stock Adjustment, and Movement Ledger verification.
+5. **Flow 5:** Admin manual booking creation for existing customer.
+6. **Flow 6:** Customer Add Vehicle & Book Service -> Admin Booking Approve & Intake Check-In -> Customer Live Tracking sync.
+7. **Flow 7:** Mechanic 1 inspection evaluation (`MARK ALL 5 CATEGORIES GOOD` + `FINISH & SUBMIT INSPECTION`).
+8. **Flow 8:** Admin Inspection Review -> Estimate Builder (2 Labor + 1 Part) -> Customer Estimate Approval.
+9. **Flow 9:** Multi-mechanic dispatch (`Lead` Max + `Helper` Sergio + per-task assignment), Disappearing Checklists regression guard across `START OPERATION`, Part Request, Report Additional Finding, and Pause/Resume.
+10. **Flow 10:** Admin follow-up inspection assignment & Part Issue -> Mechanic 2 completes 2nd inspection + Task 2 -> Mechanic 1 consumes part + completes Task 1 (`qc_pending`, 100x IDR regression guard).
+11. **Flow 11:** Quality Control Fail/Return to Repair -> Mechanic rework completion -> Pass All 5 Checks -> Pass QC (`completed`).
+12. **Flow 12:** Workshop Settings editable default PPN (12% & restored 11%), Invoice generation, `PrintableInvoiceSheet` preview parity check against `docs/Invoice.png`, `EXPORT PNG`, `EXPORT JPG`, and `PRINT` invocation.
+13. **Flow 13:** Admin partial Cash settlement (cash tendered + change calculation) -> Customer remaining QRIS online payment -> Settled History + Receipt export.
+14. **Flow 14:** Vehicle Handover (`Verify All` + `COMPLETE HANDOVER & FINISH SERVICE` -> History tab + bay release + auto reminders).
+15. **Flow 15:** Admin Compensation `MARK PAID` ledger + Mechanic `My Earnings` live visibility.
+16. **Flow 16:** Reports & Analytics Daily (`Asia/Jakarta` WIB) & Monthly `COMPLETED & HANDED OVER ORDERS` verification.
+17. **Flow 17:** Service Reminders (auto-generated + Admin `NEW REMINDER` + `Process Due`), Notification Bell modal, and Customer `COMPLETED SERVICE HISTORY`.
+18. **Flow 18:** Responsive 375px mobile viewport check & 0 uncaught JS errors across all 3 roles.
 

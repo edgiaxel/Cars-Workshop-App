@@ -50,11 +50,11 @@ PitMate uses a single Flutter application connected directly to a Supabase backe
 
 ## Current implementation status
 
-Architecture proposed. No new repository or implementation has been verified.
+Implemented through Milestone M8 (266/266 Flutter unit/widget tests, 19/19 concurrent 3-role Playwright E2E flows against live Supabase `kxvoeqwelcmcvdfwxduu`, `flutter build web --release`, and `flutter build apk --debug` verified).
 
 ## Next technical action
 
-Initialize the new project structure and establish the development environment after architecture approval.
+Maintain M8 contracts cleanly during release sign-off or future milestone expansion.
 
 ---
 
@@ -775,12 +775,17 @@ Candidate operations:
 | complete_operation | Validate and complete operation |
 | submit_for_qc | Submit eligible work for QC |
 | record_qc_result | Pass or fail quality inspection |
-| finalize_invoice | Create final invoice snapshot |
-| record_payment | Record payment and reconcile balance |
-| record_vehicle_handover | Record physical delivery |
-| allocate_mechanic_incentive | Calculate approved operation contribution |
+| finalize_invoice | Create final invoice snapshot (`generate_service_order_invoice` with dynamic `p_tax_percent`) |
+| get_invoice_export_payload | Hydrate printable `Invoice.png`-faithful invoice payload (ownership checked) |
+| update_workshop_settings | Configure workshop branding and default PPN rate |
+| ensure_customer_record | Self-heal customer row creation upon signup or login |
+| create_additional_inspection | Spawn follow-up technician inspection from additional findings |
+| record_payment | Record payment and reconcile balance (`record_invoice_payment`) |
+| record_vehicle_handover | Record physical delivery, release bay, and trigger `generate_service_order_reminders` |
+| create_maintenance_reminder | Schedule manual date or odometer maintenance reminder |
+| allocate_mechanic_incentive | Calculate approved operation contribution and settle via `mark_mechanic_earning_paid` |
 
-These are proposed logical operation names. Exact SQL signatures will be defined during database implementation.
+**Invoice Export & Printing Subsystem (`lib/features/invoices/services/`):** Uses offscreen/dialog `RepaintBoundary` rasterization to export `.png` (`dart:ui` / Flutter render image) and `.jpg` (`package:image`), dispatches Web browser downloads (`package:web`) or mobile share sheets (`path_provider` + `share_plus`), and prints A4 PDF documents on Phone and Web (`package:pdf` + `package:printing` `Printing.layoutPdf`).
 
 ## 7.3 Error contract
 
