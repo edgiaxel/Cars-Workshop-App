@@ -453,10 +453,16 @@ class InvoiceModel {
   int get subtotalCents => subtotalLaborCents + subtotalPartsCents;
   int get taxableSubtotalCents =>
       calculateTaxableSubtotal(subtotalLaborCents, subtotalPartsCents, discountCents);
-  bool get isPaid => status == InvoiceStatus.paid || (totalAmountCents > 0 && outstandingBalanceCents == 0);
+  bool get isPaid =>
+      status != InvoiceStatus.cancelled &&
+      (status == InvoiceStatus.paid ||
+          (totalAmountCents > 0 && outstandingBalanceCents == 0));
   bool get isPartiallyPaid =>
-      status == InvoiceStatus.partiallyPaid ||
-      (amountPaidCents > 0 && outstandingBalanceCents > 0 && status != InvoiceStatus.paid);
+      status != InvoiceStatus.cancelled &&
+      (status == InvoiceStatus.partiallyPaid ||
+          (amountPaidCents > 0 &&
+              outstandingBalanceCents > 0 &&
+              status != InvoiceStatus.paid));
 
   String get formattedLabor => CurrencyFormatter.formatIdr(subtotalLaborCents);
   String get formattedParts => CurrencyFormatter.formatIdr(subtotalPartsCents);

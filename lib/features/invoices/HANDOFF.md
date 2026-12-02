@@ -1,89 +1,77 @@
-# PitMate Feature Handoff: Invoices & Financial Settlement (Milestone M5)
+# PitMate Feature Handoff: Invoice Export, Print & Dynamic PPN Settings (Milestone M8)
 
-> **Feature Domain:** Invoicing & Financial Settlement (F-015)  
+> **Feature Domain:** Invoicing, Printable Export (PNG/JPG/Print) & Workshop Tax Settings (F-015)  
 > **Status:** Implementation Complete & Verified  
-> **Date:** 2026-11-24  
-> **Branch:** `feature/m5-invoices`  
-> **Working Directory:** `/home/axel/Development/FlutterProjects/cars_workshop_invoices`
+> **Branch:** `feature/m8-invoice-export`
 
 ---
 
-## 1. Scope & Isolation Boundaries
-- Strict ownership maintained under:
+## 1. Strict Ownership & Scope
+- Modified and created files strictly under:
   - `lib/features/invoices/`
   - `test/unit/invoices/`
   - `test/widget/invoices/`
-- Zero modification to shared router, theme, or navigation files.
-- Zero mock data in production code: queries and RPCs connect to real Supabase tables (`public.invoices`, `public.invoice_items`, `public.payments`, `public.service_orders`) and database functions (`generate_service_order_invoice`, `record_invoice_payment`).
+- Zero edits to `app_router.dart`, `role_navigation.dart`, `pitmate_theme.dart`, `pubspec.yaml`, `supabase/migrations/`, or any other feature folder.
+- Existing unstaged modification in `docs/MILESTONE.md` from workspace initialization was left untouched and excluded from commits.
 
 ---
 
-## 2. Implemented Components & Entry Points
+## 2. Files Touched & Exported Entry Points
 
-### Data Layer (`lib/features/invoices/data/`)
-- **`models/invoice_model.dart`**:
-  - `InvoiceStatus` enum (`draft`, `issued`, `partially_paid`, `paid`, `cancelled`)
-  - `InvoiceItemType` enum (`labor`, `part`, `fee`, `discount`)
-  - `PaymentMethod` enum (`cash`, `qris`, `card`, `bank_transfer`)
-  - `PaymentStatus` enum (`completed`, `pending`, `failed`, `refunded`)
-  - `InvoiceModel`, `InvoiceItemModel`, `PaymentModel` with strict integer cents precision, PostgreSQL BIGINT alignment, 11% PPN tax calculations, cash change calculators, and full JSON serialization/deserialization.
-- **`repositories/invoice_repository.dart`**:
-  - `IInvoiceRepository` contract & `InvoiceRepository` implementation using `SupabaseClient`.
-  - Live query: `fetchInvoices({String? customerId, InvoiceStatus? statusFilter})` with joined `invoice_items`, `payments`, `service_orders`, and `customers`.
-  - Live query: `fetchInvoiceById(invoiceId)`, `fetchInvoiceByOrderId(orderId)`, `fetchInvoiceItems(invoiceId)`, `fetchInvoicePayments(invoiceId)`.
-  - RPC mutation: `generateInvoice(...)` calling `public.generate_service_order_invoice`.
-  - RPC mutation: `recordPayment(...)` calling `public.record_invoice_payment`.
-  - Query: `fetchEligibleServiceOrdersForInvoice()`.
-  - Provider: `invoiceRepositoryProvider`.
+### Data Models (`lib/features/invoices/data/models/`)
+- **`invoice_export_payload.dart`** (new):
+  - `formatTaxPercent(double tax)` (formats e.g. `11.0 -> '11'`, `12.5 -> '12.5'`)
+  - `WorkshopSettingsModel` (`taxPercent`, `maxDiscountPercent`, `workshopName`, `workshopAddress`, `workshopPhone`, `warrantyNotes`, `footerNote`; getters `name`, `address`, `phone`; parses both `workshop_settings` row and nested `get_invoice_export_payload.workshop` JSONB)
+  - `ExportLaborLine`, `ExportPartLine`, `ExportPaymentLine`
+  - `InvoiceExportPayload` (immutable model matching `public.get_invoice_export_payload` JSONB; all monetary fields stored as `int` cents / `BIGINT`)
+- **`invoice_model.dart`** (updated):
+  - Updated `isPaid` and `isPartiallyPaid` so `InvoiceStatus.cancelled` is never treated as paid or partially paid.
 
-### Presentation Layer (`lib/features/invoices/presentation/`)
-- **`admin_invoices_screen.dart`**:
-  - Uses `ResponsiveRoleScaffold` with `RoleNavigation.adminNavItems` (`currentIndex: 9`).
-  - Metrics overview: Settled Revenue, Outstanding Balance, 11% PPN Tax Collected, Total Invoices.
-  - Tab filters: All Invoices, Issued & Unpaid, Paid & Settled with live text search.
-  - Parts and labor financial breakdown cards.
-  - Interactive "Generate Invoice" modal allowing service order selection, PPN tax, discount, deposit, and insurance adjustments.
-  - "Record Payment" modal with multi-channel support (Cash, QRIS, Card, Bank VA) and live cash change calculator.
-  - Official high-contrast motorsport digital receipt modal.
-- **`customer_invoices_screen.dart`**:
-  - Uses `ResponsiveRoleScaffold` with `RoleNavigation.customerNavItems` (`currentIndex: 4`).
-  - Outstanding balance due banner with quick "Pay Now" trigger.
-  - Tabbed segmentation: Pending Settlement vs Settled History.
-  - Simulated 1-click settlement sheet with QRIS dynamic code, saved card, and virtual account channels.
-  - Electronic tax invoice details and receipt dialog.
+### Repository (`lib/features/invoices/data/repositories/`)
+- **`invoice_repository.dart`** (updated):
+  - Added to `IInvoiceRepository` and `InvoiceRepository`:
+    - `fetchWorkshopSettings()` querying `workshop_settings` (`id = 1`, `maybeSingle()`)
+    - `updateWorkshopSettings(...)` calling RPC `update_workshop_settings`
+    - `fetchInvoiceExportPayload(String invoiceId)` calling RPC `get_invoice_export_payload(p_invoice_id)`
+  - Preserved all existing methods (`generateInvoice` supports `taxPercent`, `recordPayment`, `recordRefund`, etc.) and enriched `fetchEligibleServiceOrdersForInvoice()` with approved estimate / task / part consumption fields for live pre-invoice tax estimation.
 
----
+### Export & Print Services (`lib/features/invoices/services/`)
+- **`invoice_export_service.dart`** (new):
+  - `InvoiceExportService` & `invoiceExportServiceProvider`
+  - `capturePngBytes(GlobalKey boundaryKey, {double pixelRatio = 2.5})`
+  - `convertPngToJpgBytes(Uint8List pngBytes, {int quality = 92})` (composites onto opaque white canvas via `package:image`)
+  - `buildPdfBytes(Uint8List pngBytes)` (centered A4 PDF via `package:pdf`)
+  - `exportPng(...)`, `exportJpg(...)`, `printInvoice(...)` (`Printing.layoutPdf` via `package:printing`)
+- **`invoice_downloader_stub.dart`**, **`invoice_downloader_web.dart`**, **`invoice_downloader_io.dart`** (new):
+  - Conditional imports (`dart.library.js_interop` for Web `Blob` + `<a download>` via `package:web`; `dart.library.io` for temp file write + `Share.shareXFiles` via `path_provider` & `share_plus`).
 
-## 3. Test Coverage
-
-### Unit Tests (`test/unit/invoices/`)
-- **`invoice_calculation_test.dart`**:
-  - Integer cents currency conversion precision.
-  - `CurrencyFormatter.formatIdr` Indonesian locale compliance.
-  - Standard 11% PPN calculation.
-  - Taxable subtotal discount deduction.
-  - Grand total formula with labor, parts, discount, 11% tax, and insurance deductions.
-  - Outstanding balance computation.
-  - Cash change calculation with safeguards against negative tenders.
-  - Model serialization and deserialization roundtrips.
-
-### Widget Tests (`test/widget/invoices/`)
-- **`admin_invoices_screen_test.dart`**:
-  - Header, metrics overview, and filter tabs rendering.
-  - Invoice card data binding (customer, vehicle, labor, parts, tax, balance).
-  - Filter tab switching (All vs Issued vs Paid).
-  - Itemized breakdown bottom sheet display.
-  - Payment settlement dialog and cash change calculator interaction.
-  - Digital receipt dialog with tax header and status stamp.
-- **`customer_invoices_screen_test.dart`**:
-  - Outstanding balance banner rendering.
-  - Invoice card and action buttons.
-  - Simulated 1-click payment sheet with payment channel switching.
+### Presentation (`lib/features/invoices/presentation/`)
+- **`widgets/printable_invoice_sheet.dart`** (new):
+  - `PrintableInvoiceSheet` (`820.0` px `#FFFFFF` paper replica of `docs/Invoice.png` with `#111827` ink, `#E5E7EB` headers, `CustomPaint` car silhouette emblem, 3-row WO/Customer/Vehicle grid, Labor & Sparepart tables with totals & empty `-` handling, bottom Mekanik/Keterangan/Keluhan + summary box + `PAYMENT METHOD :`, 3-column warranty/service-kembali/signatures footer, optional `RepaintBoundary(key: boundaryKey)`).
+- **`widgets/invoice_export_preview_dialog.dart`** (new):
+  - `InvoiceExportPreviewDialog` (hydrates live `InvoiceExportPayload`, loading/error/retry states, optional `initialPayload` / `exportService` injection, `InteractiveViewer` + `FittedBox` responsive preview for 375px & 1280px, `Key('btn_export_png')`, `Key('btn_export_jpg')`, `Key('btn_print_invoice')`, `Key('btn_close_export_preview')` >= 44px height, disabled with progress indicator during export + SnackBar feedback).
+- **`admin_invoices_screen.dart`** (updated):
+  - Added `TAX & WORKSHOP SETTINGS` button (`Key('btn_tax_settings')`) and `_TaxAndWorkshopSettingsDialog` calling `updateWorkshopSettings` and refreshing live state.
+  - Replaced read-only tax box in `_GenerateInvoiceDialog` with editable `TextFormField` (`Key('input_invoice_tax_percent')`) initialized from `workshop_settings.tax_percent` plus live tax & total estimate preview.
+  - Replaced `_DigitalReceiptDialog` with `InvoiceExportPreviewDialog` via `VIEW / EXPORT` (`Key('btn_view_export_invoice_${inv.id}')`) on all non-cancelled invoices (`paid`, `partially_paid`, `issued`, `draft`).
+  - Removed all hardcoded `11%` / `11% PPN` strings; fixed 375px responsiveness in header, `_buildFilterAndSearchControls`, and invoice cards; zero em dashes.
+- **`customer_invoices_screen.dart`** (updated):
+  - Removed all hardcoded `11%` / `11% PPN` strings.
+  - Wired `InvoiceExportPreviewDialog` on Pending Settlements (`VIEW / EXPORT`) and Settled History (`RECEIPT / EXPORT`).
+  - Preserved `PAY ONLINE` (`QRIS`, `Bank Transfer / VA`, `Saved Debit / Credit Card`) calling `recordPayment` RPC and refreshing into Settled History.
+  - Replaced `Row + Spacer()` card sections with `Wrap` / `LayoutBuilder` for zero overflow on 375px mobile; zero em dashes.
 
 ---
 
-## 4. Verification Commands
-```bash
-flutter analyze
-flutter test test/unit/invoices test/widget/invoices
-```
+## 3. Caveats & Operational Notes
+- On Linux desktop environments where `share_plus` does not implement `shareXFiles` (`UnimplementedError`), `invoice_downloader_io.dart` saves the PNG/JPG cleanly to the system temporary directory and reports the file path; on iOS/Android it opens the native share sheet, and on Web it triggers browser download.
+- `generate_service_order_invoice` in PostgreSQL computes authoritative totals server-side; the live total preview in `_GenerateInvoiceDialog` mirrors that logic using approved estimate items (or fallback task/part consumption data) when present on the fetched eligible order.
+- Real end-to-end DB export & workshop settings updates require a live authenticated Supabase session (`admin` for `update_workshop_settings` and `generate_service_order_invoice`; `admin` or owning `customer` for `get_invoice_export_payload`).
+
+---
+
+## 4. Verification Results
+- `flutter analyze`: **0 issues**
+- `flutter test test/unit/invoices test/widget/invoices`: **34/34 PASSED** (`invoice_calculation_test.dart`, `invoice_export_service_test.dart`, `printable_invoice_sheet_test.dart`, `admin_invoices_screen_test.dart`, `customer_invoices_screen_test.dart`)
+- `flutter test test/unit/core/business_rules_regression_test.dart`: **3/3 PASSED**
+- `flutter build web --no-pub`: **PASSED** (`Built build/web`, Wasm dry run succeeded)
