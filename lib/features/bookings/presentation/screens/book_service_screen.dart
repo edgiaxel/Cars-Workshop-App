@@ -140,11 +140,22 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
         return;
       }
 
-      final custData = await client
+      var custData = await client
           .from('customers')
           .select('id')
           .eq('profile_id', user.id)
           .maybeSingle();
+
+      if (custData == null) {
+        try {
+          await client.rpc('ensure_customer_record');
+          custData = await client
+              .from('customers')
+              .select('id')
+              .eq('profile_id', user.id)
+              .maybeSingle();
+        } catch (_) {}
+      }
 
       if (custData == null) {
         if (mounted) {

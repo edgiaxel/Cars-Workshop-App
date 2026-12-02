@@ -1649,7 +1649,7 @@ class _AdminEstimateBuilderScreenState
               ),
               const SizedBox(height: 8),
               _buildSummaryRow(
-                'PPN (${_taxPercent.toStringAsFixed(0)}% TAX AFTER DISCOUNT)',
+                'PPN (${_taxPercent == _taxPercent.roundToDouble() ? _taxPercent.toStringAsFixed(0) : _taxPercent.toString()}% TAX AFTER DISCOUNT)',
                 _estimate.formattedTax,
                 isDark ? AppColors.infoDark : AppColors.info,
                 isMono: true,
