@@ -6,6 +6,7 @@ import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
+import 'package:pitmate/core/utils/currency_formatter.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/inventory/data/models/part_request_model.dart';
@@ -21,9 +22,18 @@ import 'package:pitmate/shared/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class OperationWorkspaceScreen extends ConsumerStatefulWidget {
-  const OperationWorkspaceScreen({super.key, required this.taskId});
+  const OperationWorkspaceScreen({
+    super.key,
+    required this.taskId,
+    this.operationsRepository,
+    this.partOperationsRepository,
+    this.mechanicIdOverride,
+  });
 
   final String taskId;
+  final ServiceOperationsRepository? operationsRepository;
+  final PartOperationsRepository? partOperationsRepository;
+  final String? mechanicIdOverride;
 
   @override
   ConsumerState<OperationWorkspaceScreen> createState() =>
@@ -32,13 +42,16 @@ class OperationWorkspaceScreen extends ConsumerStatefulWidget {
 
 class _OperationWorkspaceScreenState
     extends ConsumerState<OperationWorkspaceScreen> {
-  final _operationsRepo = ServiceOperationsRepository();
-  final _partOpsRepo = PartOperationsRepository();
+  late final ServiceOperationsRepository _operationsRepo =
+      widget.operationsRepository ?? ServiceOperationsRepository();
+  late final PartOperationsRepository _partOpsRepo =
+      widget.partOperationsRepository ?? PartOperationsRepository();
 
   List<ServiceOrderTaskModel> _allTasks = [];
   ServiceOrderTaskModel? _task;
   List<PartRequestModel> _partRequests = [];
   List<ServiceTaskPartConsumptionModel> _consumptions = [];
+  List<AdditionalFindingModel> _additionalFindings = [];
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -46,6 +59,14 @@ class _OperationWorkspaceScreenState
   void initState() {
     super.initState();
     _loadTask();
+  }
+
+  @override
+  void didUpdateWidget(covariant OperationWorkspaceScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.taskId != widget.taskId) {
+      _loadTask(overrideTaskId: widget.taskId);
+    }
   }
 
   SupabaseClient? _tryGetClient() {
@@ -56,9 +77,19 @@ class _OperationWorkspaceScreenState
     }
   }
 
+  String get _currentMechanicId {
+    if (widget.mechanicIdOverride != null &&
+        widget.mechanicIdOverride!.isNotEmpty) {
+      return widget.mechanicIdOverride!;
+    }
+    final auth = ref.read(authNotifierProvider);
+    if (auth is AuthAuthenticated) return auth.userProfile.id;
+    return _tryGetClient()?.auth.currentUser?.id ?? '';
+  }
+
   Future<void> _loadTask({String? overrideTaskId}) async {
     final client = _tryGetClient();
-    if (client == null) {
+    if (client == null && widget.operationsRepository == null) {
       if (mounted) setState(() => _isLoading = false);
       return;
     }
@@ -69,10 +100,7 @@ class _OperationWorkspaceScreenState
     });
 
     try {
-      final auth = ref.read(authNotifierProvider);
-      final mechanicId = auth is AuthAuthenticated
-          ? auth.userProfile.id
-          : (client.auth.currentUser?.id ?? '');
+      final mechanicId = _currentMechanicId;
       final tasks = mechanicId.isEmpty
           ? <ServiceOrderTaskModel>[]
           : await _operationsRepo.fetchTasksForMechanic(mechanicId);
@@ -84,6 +112,7 @@ class _OperationWorkspaceScreenState
             _task = null;
             _partRequests = [];
             _consumptions = [];
+            _additionalFindings = [];
             _isLoading = false;
           });
         }
@@ -96,16 +125,28 @@ class _OperationWorkspaceScreenState
               (t) => t.id == desiredId,
               orElse: () => tasks.first,
             )
-          : tasks.first;
+          : tasks.firstWhere(
+              (t) => !t.isCompleted,
+              orElse: () => tasks.first,
+            );
 
       List<PartRequestModel> reqs = [];
       List<ServiceTaskPartConsumptionModel> cons = [];
+      List<AdditionalFindingModel> findings = [];
+      if (client != null || widget.partOperationsRepository != null) {
+        try {
+          final allReqs = await _partOpsRepo.fetchRequests(
+            serviceOrderId: match.serviceOrderId,
+          );
+          reqs = allReqs.where((r) => r.taskId == match.id).toList();
+          cons = await _partOpsRepo.fetchTaskConsumptions(match.id);
+        } catch (_) {}
+      }
       try {
-        final allReqs = await _partOpsRepo.fetchRequests(
+        findings = await _operationsRepo.fetchAdditionalFindings(
           serviceOrderId: match.serviceOrderId,
+          taskId: match.id,
         );
-        reqs = allReqs.where((r) => r.taskId == match.id).toList();
-        cons = await _partOpsRepo.fetchTaskConsumptions(match.id);
       } catch (_) {}
 
       if (mounted) {
@@ -114,6 +155,7 @@ class _OperationWorkspaceScreenState
           _task = match;
           _partRequests = reqs;
           _consumptions = cons;
+          _additionalFindings = findings;
           _isLoading = false;
         });
       }
@@ -129,16 +171,22 @@ class _OperationWorkspaceScreenState
 
   Future<void> _handleStart() async {
     if (_task == null) return;
+    final taskId = _task!.id;
     try {
-      final updated = await _operationsRepo.startTask(taskId: _task!.id);
-      setState(() => _task = updated);
+      await _operationsRepo.startTask(
+        taskId: taskId,
+        mechanicId: _currentMechanicId.isNotEmpty ? _currentMechanicId : null,
+      );
+      await _loadTask(overrideTaskId: taskId);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Operation started. Timer is active.'),
-            backgroundColor: AppColors.success,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Operation started. Timer is active.'),
+              backgroundColor: AppColors.success,
+            ),
+          );
       }
     } catch (e) {
       if (mounted) {
@@ -153,7 +201,7 @@ class _OperationWorkspaceScreenState
   }
 
   Future<void> _showPauseDialog() async {
-    final reasonController = TextEditingController();
+    String pauseReason = '';
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final confirmed = await showDialog<bool>(
@@ -169,9 +217,10 @@ class _OperationWorkspaceScreenState
           children: [
             const Text('Enter explicit reason for pausing active execution:'),
             const SizedBox(height: 12),
-            TextField(
+            TextFormField(
               key: const Key('input_pause_reason'),
-              controller: reasonController,
+              initialValue: pauseReason,
+              onChanged: (v) => pauseReason = v,
               decoration: const InputDecoration(
                 labelText: 'Pause Reason',
                 hintText: 'Waiting for parts inspection',
@@ -196,20 +245,36 @@ class _OperationWorkspaceScreenState
     );
 
     if (confirmed == true && _task != null) {
+      final taskId = _task!.id;
+      final reason = pauseReason.trim().isEmpty
+          ? 'Paused by technician'
+          : pauseReason.trim();
       try {
-        final updated = await _operationsRepo.pauseTask(
-          taskId: _task!.id,
-          reason: reasonController.text.trim(),
+        await _operationsRepo.pauseTask(
+          taskId: taskId,
+          reason: reason,
         );
-        setState(() => _task = updated);
+        await _loadTask(overrideTaskId: taskId);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('Operation paused.'),
+                backgroundColor: AppColors.warning,
+              ),
+            );
+        }
       } catch (e) {
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(e.toString().replaceAll('Exception: ', '')),
-              backgroundColor: AppColors.danger,
-            ),
-          );
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(e.toString().replaceAll('Exception: ', '')),
+                backgroundColor: AppColors.danger,
+              ),
+            );
         }
       }
     }
@@ -217,9 +282,20 @@ class _OperationWorkspaceScreenState
 
   Future<void> _handleResume() async {
     if (_task == null) return;
+    final taskId = _task!.id;
     try {
-      final updated = await _operationsRepo.resumeTask(_task!.id);
-      setState(() => _task = updated);
+      await _operationsRepo.resumeTask(taskId);
+      await _loadTask(overrideTaskId: taskId);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Operation resumed.'),
+              backgroundColor: AppColors.success,
+            ),
+          );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -234,16 +310,19 @@ class _OperationWorkspaceScreenState
 
   Future<void> _handleComplete() async {
     if (_task == null) return;
+    final taskId = _task!.id;
     try {
-      final updated = await _operationsRepo.completeTask(_task!.id);
-      setState(() => _task = updated);
+      await _operationsRepo.completeTask(taskId);
+      await _loadTask(overrideTaskId: taskId);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Operation completed! Checklist verified.'),
-            backgroundColor: AppColors.success,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Operation completed! Checklist verified.'),
+              backgroundColor: AppColors.success,
+            ),
+          );
       }
     } catch (e) {
       if (mounted) {
@@ -258,7 +337,7 @@ class _OperationWorkspaceScreenState
   }
 
   Future<void> _showAssistanceDialog() async {
-    final reasonController = TextEditingController();
+    String assistReason = '';
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     final confirmed = await showDialog<bool>(
@@ -276,8 +355,9 @@ class _OperationWorkspaceScreenState
               'Notify lead technician or dispatch for physical assistance:',
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: reasonController,
+            TextFormField(
+              initialValue: assistReason,
+              onChanged: (v) => assistReason = v,
               decoration: const InputDecoration(
                 labelText: 'Assistance Details',
                 hintText: 'Need two-person procedure assistance',
@@ -294,6 +374,7 @@ class _OperationWorkspaceScreenState
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.accentRed,
+              foregroundColor: Colors.white,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('DISPATCH REQUEST'),
@@ -303,88 +384,156 @@ class _OperationWorkspaceScreenState
     );
 
     if (confirmed == true && _task != null) {
-      await _operationsRepo.requestAssistance(
-        taskId: _task!.id,
-        reason: reasonController.text.trim(),
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Assistance request dispatched to workshop director.',
-            ),
-            backgroundColor: AppColors.success,
-          ),
+      final reason = assistReason.trim().isEmpty
+          ? 'Two-person procedure assistance requested'
+          : assistReason.trim();
+      try {
+        await _operationsRepo.requestAssistance(
+          taskId: _task!.id,
+          reason: reason,
         );
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Assistance request dispatched to workshop director.',
+                ),
+                backgroundColor: AppColors.success,
+              ),
+            );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(e.toString().replaceAll('Exception: ', '')),
+                backgroundColor: AppColors.danger,
+              ),
+            );
+        }
       }
     }
   }
 
   Future<void> _showAdditionalFindingDialog() async {
-    final titleController = TextEditingController();
-    final descController = TextEditingController();
+    String findingTitle = '';
+    String findingDesc = '';
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    String selectedSeverity = 'medium';
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: isDark
-            ? AppColors.surfaceDark
-            : AppColors.surfaceLight,
-        title: const Text('REPORT ADDITIONAL FINDING'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: titleController,
-              decoration: const InputDecoration(
-                labelText: 'Finding Title (e.g. Micro-cracks on rotor surface)',
-                border: OutlineInputBorder(),
-              ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (_, setDialogState) => AlertDialog(
+          backgroundColor: isDark
+              ? AppColors.surfaceDark
+              : AppColors.surfaceLight,
+          title: const Text('REPORT ADDITIONAL FINDING'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextFormField(
+                  key: const Key('input_finding_title'),
+                  initialValue: findingTitle,
+                  onChanged: (v) => findingTitle = v,
+                  decoration: const InputDecoration(
+                    labelText: 'Finding Title (e.g. Micro-cracks on rotor surface)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedSeverity,
+                  decoration: const InputDecoration(
+                    labelText: 'Severity Level',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(value: 'low', child: Text('LOW')),
+                    DropdownMenuItem(value: 'medium', child: Text('MEDIUM')),
+                    DropdownMenuItem(value: 'urgent', child: Text('URGENT')),
+                  ],
+                  onChanged: (val) {
+                    if (val != null) {
+                      setDialogState(() => selectedSeverity = val);
+                    }
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('input_finding_description'),
+                  initialValue: findingDesc,
+                  onChanged: (v) => findingDesc = v,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Observations & Safety Impact',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: descController,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Observations & Safety Impact',
-                border: OutlineInputBorder(),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('CANCEL'),
+            ),
+            ElevatedButton(
+              key: const Key('btn_submit_finding_dialog'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accentRed,
+                foregroundColor: Colors.white,
               ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('SUBMIT FINDING'),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('CANCEL'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.accentRed,
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('SUBMIT FINDING'),
-          ),
-        ],
       ),
     );
 
-    if (confirmed == true && _task != null && titleController.text.isNotEmpty) {
-      await _operationsRepo.reportFinding(
-        serviceOrderId: _task!.serviceOrderId,
-        taskId: _task!.id,
-        title: titleController.text.trim(),
-        description: descController.text.trim(),
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Additional finding recorded for admin estimate revision.',
-            ),
-            backgroundColor: AppColors.success,
-          ),
+    if (confirmed == true &&
+        _task != null &&
+        findingTitle.trim().isNotEmpty) {
+      final taskId = _task!.id;
+      try {
+        await _operationsRepo.reportFinding(
+          serviceOrderId: _task!.serviceOrderId,
+          taskId: taskId,
+          title: findingTitle.trim(),
+          description: findingDesc.trim(),
+          severity: selectedSeverity,
         );
+        await _loadTask(overrideTaskId: taskId);
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Additional finding recorded for admin estimate revision.',
+                ),
+                backgroundColor: AppColors.success,
+              ),
+            );
+        }
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(e.toString().replaceAll('Exception: ', '')),
+                backgroundColor: AppColors.danger,
+              ),
+            );
+        }
       }
     }
   }
@@ -437,17 +586,36 @@ class _OperationWorkspaceScreenState
           ? const Center(child: CircularProgressIndicator())
           : _errorMessage != null
           ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(
-                    Icons.error_outline,
-                    color: AppColors.danger,
-                    size: 40,
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: PitCard(
+                  accentBorderLeft: AppColors.danger,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.error_outline,
+                        color: AppColors.danger,
+                        size: 40,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _errorMessage!,
+                        textAlign: TextAlign.center,
+                        style: AppTypography.bodyMedium(color: textColor),
+                      ),
+                      const SizedBox(height: 14),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(0, 44),
+                        ),
+                        onPressed: () => _loadTask(overrideTaskId: _task?.id),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('RETRY'),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(_errorMessage!, style: TextStyle(color: textColor)),
-                ],
+                ),
               ),
             )
           : _task == null
@@ -487,6 +655,7 @@ class _OperationWorkspaceScreenState
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.accentRed,
                             foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 44),
                           ),
                           onPressed: () => context.go(RoutePaths.mechanic),
                           icon: const Icon(Icons.arrow_back, size: 18),
@@ -515,47 +684,74 @@ class _OperationWorkspaceScreenState
                             horizontal: 14,
                             vertical: 8,
                           ),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.swap_horiz, size: 18),
-                              const SizedBox(width: 8),
-                              Text(
-                                'SWITCH OPERATION',
-                                style: AppTypography.labelSmall(
-                                  color: textColor,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: DropdownButtonHideUnderline(
-                                  child: DropdownButton<String>(
-                                    key: const Key('dropdown_task_switcher'),
-                                    value: _task!.id,
-                                    isExpanded: true,
-                                    items: _allTasks.map((t) {
-                                      return DropdownMenuItem<String>(
-                                        value: t.id,
-                                        child: Text(
-                                          '${t.title} [${t.status.label.toUpperCase()}]',
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      );
-                                    }).toList(),
-                                    onChanged: (nextId) {
-                                      if (nextId != null) {
-                                        _loadTask(overrideTaskId: nextId);
-                                      }
-                                    },
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final isNarrow = constraints.maxWidth < 400;
+                              final labelRow = Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.swap_horiz, size: 18),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'SWITCH OPERATION',
+                                    style: AppTypography.labelSmall(
+                                      color: textColor,
+                                    ),
                                   ),
+                                ],
+                              );
+                              final dropdown = DropdownButtonHideUnderline(
+                                child: DropdownButton<String>(
+                                  key: const Key('dropdown_task_switcher'),
+                                  value: _task!.id,
+                                  isExpanded: true,
+                                  items: _allTasks.map((t) {
+                                    final orderPart = t.orderNumber != null
+                                        ? '${t.orderNumber} - '
+                                        : '';
+                                    return DropdownMenuItem<String>(
+                                      value: t.id,
+                                      child: Text(
+                                        '$orderPart${t.title} [${t.status.label.toUpperCase()}]',
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    );
+                                  }).toList(),
+                                  onChanged: (nextId) {
+                                    if (nextId != null) {
+                                      _loadTask(overrideTaskId: nextId);
+                                    }
+                                  },
                                 ),
-                              ),
-                            ],
+                              );
+                              if (isNarrow) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    labelRow,
+                                    const SizedBox(height: 4),
+                                    dropdown,
+                                  ],
+                                );
+                              }
+                              return Row(
+                                children: [
+                                  labelRow,
+                                  const SizedBox(width: 12),
+                                  Expanded(child: dropdown),
+                                ],
+                              );
+                            },
                           ),
                         ),
                         const SizedBox(height: 12),
                       ],
                       // 1. Task Header Focal Card
                       _buildTaskHeaderCard(isDark, textColor),
+                      if (_task!.status == TaskStatus.completed) ...[
+                        const SizedBox(height: 12),
+                        _buildCompletionBanner(isDark),
+                      ],
                       const SizedBox(height: 16),
 
                       // 2. Technical Checklists
@@ -572,6 +768,10 @@ class _OperationWorkspaceScreenState
 
                       // 3. Parts & Materials Floor Management
                       _buildPartsSection(isDark, textColor),
+                      if (_additionalFindings.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        _buildAdditionalFindingsSection(isDark, textColor),
+                      ],
                       const SizedBox(height: 18),
 
                       // 4. Operational Action Controls
@@ -581,6 +781,32 @@ class _OperationWorkspaceScreenState
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _buildCompletionBanner(bool isDark) {
+    final bannerColor = isDark ? AppColors.successDark : AppColors.success;
+    return PitCard(
+      key: const Key('banner_task_completed'),
+      accentBorderLeft: bannerColor,
+      color: bannerColor.withValues(alpha: 0.12),
+      borderColor: bannerColor.withValues(alpha: 0.4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.verified, color: bannerColor, size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Operation Completed! All tasks completed are automatically submitted for Quality Control once remaining order tasks finish.',
+              style: AppTypography.bodyMedium(
+                color: isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -595,8 +821,11 @@ class _OperationWorkspaceScreenState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               Text(
                 'ACTIVE WORKSPACE • ${task.status.label.toUpperCase()}',
@@ -614,7 +843,7 @@ class _OperationWorkspaceScreenState
             style: AppTypography.headlineMedium(color: textColor),
           ),
           const SizedBox(height: 4),
-          if (task.description != null)
+          if (task.description != null && task.description!.trim().isNotEmpty)
             Text(
               task.description!,
               style: AppTypography.bodySmall(
@@ -624,31 +853,64 @@ class _OperationWorkspaceScreenState
               ),
             ),
           const SizedBox(height: 12),
-          Row(
+          Wrap(
+            spacing: 16,
+            runSpacing: 8,
             children: [
-              const Icon(
-                Icons.timer_outlined,
-                size: 16,
-                color: AppColors.accentRed,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                'Est: ${task.estimatedDurationMinutes} MIN',
-                style: AppTypography.telemetrySmall(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
+              if (task.orderNumber != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.assignment_outlined,
+                      size: 16,
+                      color: AppColors.info,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      task.orderNumber!,
+                      style: AppTypography.telemetrySmall(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.timer_outlined,
+                    size: 16,
+                    color: AppColors.accentRed,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Est: ${task.estimatedDurationMinutes} MIN',
+                    style: AppTypography.telemetrySmall(
+                      color: textColor,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 16),
-              const Icon(
-                Icons.directions_car,
-                size: 16,
-                color: AppColors.textMutedDark,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                task.vehiclePlate ?? 'No Plate',
-                style: AppTypography.telemetrySmall(color: textColor),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.directions_car,
+                    size: 16,
+                    color: AppColors.textMutedDark,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    [
+                      task.vehiclePlate ?? 'No Plate',
+                      if (task.vehicleModel != null) task.vehicleModel!,
+                    ].join(' '),
+                    style: AppTypography.telemetrySmall(color: textColor),
+                  ),
+                ],
               ),
             ],
           ),
@@ -676,7 +938,8 @@ class _OperationWorkspaceScreenState
   }
 
   Widget _buildChecklistSection(bool isDark, Color textColor) {
-    final checklists = _task?.checklists ?? [];
+    final task = _task;
+    final checklists = task?.checklists ?? [];
     if (checklists.isEmpty) {
       return PitCard(
         child: Padding(
@@ -693,41 +956,173 @@ class _OperationWorkspaceScreenState
       );
     }
 
+    final needsStart =
+        task != null &&
+        (task.status == TaskStatus.assigned || task.status == TaskStatus.pending);
+    final isLocked = task == null || task.isCompleted || needsStart;
+
     return Column(
-      children: checklists.asMap().entries.map((entry) {
-        final item = entry.value;
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: PitCard(
-            child: CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                item.itemDescription,
-                style: AppTypography.labelMedium(
-                  color: item.isCompleted
-                      ? (isDark
-                            ? AppColors.textMutedDark
-                            : AppColors.textMutedLight)
-                      : textColor,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (needsStart) ...[
+          PitCard(
+            key: const Key('banner_checklist_start_reminder'),
+            accentBorderLeft: AppColors.warning,
+            color: AppColors.warning.withValues(alpha: 0.12),
+            borderColor: AppColors.warning.withValues(alpha: 0.35),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.info_outline,
+                  color: AppColors.warning,
+                  size: 18,
                 ),
-              ),
-              value: item.isCompleted,
-              activeColor: AppColors.accentRed,
-              onChanged: _task?.isCompleted == true
-                  ? null
-                  : (bool? val) async {
-                      if (val != null) {
-                        await _operationsRepo.toggleChecklist(
-                          checklistId: item.id,
-                          isCompleted: val,
-                        );
-                        _loadTask();
-                      }
-                    },
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Checklist preview: Click START OPERATION first before ticking items.',
+                    style: AppTypography.bodySmall(
+                      color: textColor,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-        );
-      }).toList(),
+          const SizedBox(height: 8),
+        ],
+        ...checklists.asMap().entries.map((entry) {
+          final item = entry.value;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: PitCard(
+              child: Material(
+                type: MaterialType.transparency,
+                child: CheckboxListTile(
+                  key: Key('chk_item_${item.id}'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    item.itemDescription,
+                    style: AppTypography.labelMedium(
+                      color: item.isCompleted
+                          ? (isDark
+                                ? AppColors.textMutedDark
+                                : AppColors.textMutedLight)
+                          : textColor,
+                    ),
+                  ),
+                  value: item.isCompleted,
+                  activeColor: AppColors.accentRed,
+                  onChanged: isLocked
+                      ? null
+                      : (bool? val) async {
+                          if (val == null || _task == null) return;
+                          final taskId = _task!.id;
+                          try {
+                            await _operationsRepo.toggleChecklist(
+                              checklistId: item.id,
+                              isCompleted: val,
+                              mechanicId: _currentMechanicId.isNotEmpty
+                                  ? _currentMechanicId
+                                  : null,
+                            );
+                            await _loadTask(overrideTaskId: taskId);
+                          } catch (e) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context)
+                                ..clearSnackBars()
+                                ..showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      e.toString().replaceAll('Exception: ', ''),
+                                    ),
+                                    backgroundColor: AppColors.danger,
+                                  ),
+                                );
+                            }
+                          }
+                        },
+                ),
+              ),
+            ),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildAdditionalFindingsSection(bool isDark, Color textColor) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'ADDITIONAL FINDINGS (${_additionalFindings.length})',
+          style: AppTypography.labelLarge(
+            color: textColor,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ..._additionalFindings.map((finding) {
+          final sevColor = finding.severity == 'urgent'
+              ? AppColors.danger
+              : (finding.severity == 'medium'
+                    ? AppColors.warning
+                    : AppColors.info);
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: PitCard(
+              accentBorderLeft: sevColor,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        finding.title,
+                        style: AppTypography.labelMedium(
+                          color: textColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          StatusBadge(
+                            label: finding.severity.toUpperCase(),
+                            color: sevColor,
+                          ),
+                          StatusBadge(
+                            label: finding.status.toUpperCase(),
+                            type: StatusBadgeType.info,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  if (finding.description.trim().isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      finding.description,
+                      style: AppTypography.bodySmall(
+                        color: isDark
+                            ? AppColors.textSecondaryDark
+                            : AppColors.textSecondaryLight,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        }),
+      ],
     );
   }
 
@@ -744,7 +1139,8 @@ class _OperationWorkspaceScreenState
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.success,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 14),
+              minimumSize: const Size(0, 48),
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
             ),
             icon: const Icon(Icons.play_arrow),
             label: const Text(
@@ -754,42 +1150,65 @@ class _OperationWorkspaceScreenState
             onPressed: _handleStart,
           )
         else if (task.isInProgress) ...[
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  key: const Key('btn_pause_operation'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.warning,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final pauseBtn = ElevatedButton.icon(
+                key: const Key('btn_pause_operation'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.warning,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 14,
+                    horizontal: 12,
                   ),
-                  icon: const Icon(Icons.pause),
-                  label: const Text(
-                    'PAUSE WORK',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  onPressed: _showPauseDialog,
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton.icon(
-                  key: const Key('btn_complete_operation'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.success,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
-                  icon: const Icon(Icons.check_circle),
-                  label: const Text(
-                    'COMPLETE WORK',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  onPressed: _handleComplete,
+                icon: const Icon(Icons.pause),
+                label: const Text(
+                  'PAUSE',
+                  style: TextStyle(fontWeight: FontWeight.bold),
                 ),
-              ),
-            ],
+                onPressed: _showPauseDialog,
+              );
+
+              final completeBtn = ElevatedButton.icon(
+                key: const Key('btn_complete_work'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 14,
+                    horizontal: 12,
+                  ),
+                ),
+                icon: const Icon(Icons.check_circle),
+                label: const Text(
+                  'COMPLETE WORK',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                onPressed: _handleComplete,
+              );
+
+              if (constraints.maxWidth < 360) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    pauseBtn,
+                    const SizedBox(height: 10),
+                    completeBtn,
+                  ],
+                );
+              }
+
+              return Row(
+                children: [
+                  Expanded(child: pauseBtn),
+                  const SizedBox(width: 12),
+                  Expanded(child: completeBtn),
+                ],
+              );
+            },
           ),
         ] else if (task.isPaused) ...[
           ElevatedButton.icon(
@@ -797,11 +1216,12 @@ class _OperationWorkspaceScreenState
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.accentRed,
               foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 14),
+              minimumSize: const Size(0, 48),
+              padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
             ),
             icon: const Icon(Icons.play_arrow),
             label: const Text(
-              'RESUME OPERATION',
+              'RESUME',
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
             onPressed: _handleResume,
@@ -832,6 +1252,13 @@ class _OperationWorkspaceScreenState
             final isNarrow = constraints.maxWidth < 450;
             final assistBtn = OutlinedButton.icon(
               key: const Key('btn_request_assistance'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
               icon: const Icon(Icons.handyman_outlined, size: 16),
               label: const Text('REQUEST ASSISTANCE'),
               onPressed: _showAssistanceDialog,
@@ -839,8 +1266,15 @@ class _OperationWorkspaceScreenState
 
             final findingBtn = OutlinedButton.icon(
               key: const Key('btn_report_finding'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
               icon: const Icon(Icons.search, size: 16),
-              label: const Text('REPORT FINDING'),
+              label: const Text('REPORT ADDITIONAL FINDING'),
               onPressed: _showAdditionalFindingDialog,
             );
 
@@ -867,8 +1301,8 @@ class _OperationWorkspaceScreenState
   Future<void> _openRequestPartDialog() async {
     if (_task == null) return;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final qtyController = TextEditingController(text: '1');
-    final notesController = TextEditingController();
+    String qtyText = '1';
+    String notesText = '';
 
     List<Map<String, dynamic>> catalog = [];
     try {
@@ -962,9 +1396,10 @@ class _OperationWorkspaceScreenState
                   },
                 ),
                 const SizedBox(height: 16),
-                TextField(
+                TextFormField(
                   key: const Key('input_request_part_qty'),
-                  controller: qtyController,
+                  initialValue: qtyText,
+                  onChanged: (v) => qtyText = v,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'Quantity Required',
@@ -972,9 +1407,10 @@ class _OperationWorkspaceScreenState
                   ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                TextFormField(
                   key: const Key('input_request_part_notes'),
-                  controller: notesController,
+                  initialValue: notesText,
+                  onChanged: (v) => notesText = v,
                   decoration: const InputDecoration(
                     labelText: 'Reason / Specifics (optional)',
                     border: OutlineInputBorder(),
@@ -995,7 +1431,7 @@ class _OperationWorkspaceScreenState
                 foregroundColor: Colors.white,
               ),
               onPressed: () async {
-                final qty = int.tryParse(qtyController.text.trim()) ?? 0;
+                final qty = int.tryParse(qtyText.trim()) ?? 0;
                 if (qty <= 0) {
                   showPitErrorDialog(
                     ctx,
@@ -1005,25 +1441,27 @@ class _OperationWorkspaceScreenState
                   return;
                 }
                 Navigator.pop(ctx);
+                final taskId = _task!.id;
                 try {
                   await _partOpsRepo.requestPart(
-                    taskId: _task!.id,
+                    taskId: taskId,
                     partId: selectedPartId,
                     quantity: qty,
-                    notes: notesController.text.trim().isEmpty
-                        ? null
-                        : notesController.text.trim(),
+                    notes: notesText.trim().isEmpty ? null : notesText.trim(),
                   );
                   if (!mounted) return;
-                  _loadTask();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Part request dispatched to workshop inventory.',
+                  await _loadTask(overrideTaskId: taskId);
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Part request dispatched to workshop inventory.',
+                        ),
+                        backgroundColor: AppColors.success,
                       ),
-                      backgroundColor: AppColors.success,
-                    ),
-                  );
+                    );
                 } catch (e) {
                   if (!mounted) return;
                   showPitErrorDialog(
@@ -1089,8 +1527,8 @@ class _OperationWorkspaceScreenState
     }
 
     String selectedPartId = eligibleParts.first['id'] as String;
-    final consumedController = TextEditingController(text: '1');
-    final returnedController = TextEditingController(text: '0');
+    String consumedText = '1';
+    String returnedText = '0';
 
     await showDialog<void>(
       context: context,
@@ -1147,9 +1585,10 @@ class _OperationWorkspaceScreenState
                   },
                 ),
                 const SizedBox(height: 16),
-                TextField(
+                TextFormField(
                   key: const Key('input_consumed_qty'),
-                  controller: consumedController,
+                  initialValue: consumedText,
+                  onChanged: (v) => consumedText = v,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'Units Consumed / Installed',
@@ -1157,9 +1596,10 @@ class _OperationWorkspaceScreenState
                   ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                TextFormField(
                   key: const Key('input_returned_qty'),
-                  controller: returnedController,
+                  initialValue: returnedText,
+                  onChanged: (v) => returnedText = v,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
                     labelText: 'Units Unused / Returned to Stock',
@@ -1181,10 +1621,8 @@ class _OperationWorkspaceScreenState
                 foregroundColor: Colors.white,
               ),
               onPressed: () async {
-                final consumed =
-                    int.tryParse(consumedController.text.trim()) ?? -1;
-                final returned =
-                    int.tryParse(returnedController.text.trim()) ?? -1;
+                final consumed = int.tryParse(consumedText.trim()) ?? -1;
+                final returned = int.tryParse(returnedText.trim()) ?? -1;
                 if (consumed < 0 ||
                     returned < 0 ||
                     (consumed == 0 && returned == 0)) {
@@ -1196,23 +1634,27 @@ class _OperationWorkspaceScreenState
                   return;
                 }
                 Navigator.pop(ctx);
+                final taskId = _task!.id;
                 try {
                   await _partOpsRepo.consumeAndReturnParts(
-                    taskId: _task!.id,
+                    taskId: taskId,
                     partId: selectedPartId,
                     consumedQty: consumed,
                     returnedQty: returned,
                   );
                   if (!mounted) return;
-                  _loadTask();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        'Recorded $consumed consumed, $returned returned.',
+                  await _loadTask(overrideTaskId: taskId);
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context)
+                    ..clearSnackBars()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Recorded $consumed consumed, $returned returned.',
+                        ),
+                        backgroundColor: AppColors.success,
                       ),
-                      backgroundColor: AppColors.success,
-                    ),
-                  );
+                    );
                 } catch (e) {
                   if (!mounted) return;
                   showPitErrorDialog(
@@ -1248,10 +1690,17 @@ class _OperationWorkspaceScreenState
             ),
             Wrap(
               spacing: 8,
-              runSpacing: 6,
+              runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  key: const Key('btn_open_part_request_dialog'),
+                  key: const Key('btn_request_part'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
                   icon: const Icon(Icons.add_shopping_cart, size: 14),
                   label: const Text(
                     'REQUEST PART',
@@ -1261,6 +1710,13 @@ class _OperationWorkspaceScreenState
                 ),
                 OutlinedButton.icon(
                   key: const Key('btn_open_part_consumption_dialog'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                  ),
                   icon: const Icon(Icons.check_box_outlined, size: 14),
                   label: const Text(
                     'RECORD USAGE',
@@ -1341,6 +1797,7 @@ class _OperationWorkspaceScreenState
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     StatusBadge(
                       label: req.status.replaceAll('_', ' ').toUpperCase(),
                       color: statusColor,
@@ -1391,8 +1848,9 @@ class _OperationWorkspaceScreenState
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     Text(
-                      'Rp ${(c.totalCostCents).toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]}.')}',
+                      CurrencyFormatter.formatIdr(c.totalCostCents),
                       style: AppTypography.telemetrySmall(
                         color: textColor,
                         fontWeight: FontWeight.w700,
