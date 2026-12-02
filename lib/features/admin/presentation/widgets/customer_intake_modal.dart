@@ -192,10 +192,11 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
     try {
       final baysRes = await client
           .from('workshop_bays')
-          .select('name, bay_number')
+          .select('name, bay_number, status')
           .order('bay_number', ascending: true);
 
-      final loadedBayNames = (baysRes as List)
+      final availableBays = (baysRes as List)
+          .where((row) => (row['status'] as String? ?? 'available') == 'available')
           .map((row) => (row['name'] as String?) ?? 'Bay ${row['bay_number']}')
           .toList();
 
@@ -209,9 +210,9 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
 
         if (mounted) {
           setState(() {
-            _bayOptions = ['Unassigned', ...loadedBayNames];
+            _bayOptions = ['Unassigned', ...availableBays];
             _selectedBay =
-                loadedBayNames.isNotEmpty ? loadedBayNames.first : 'Unassigned';
+                availableBays.isNotEmpty ? availableBays.first : 'Unassigned';
             if (currentKm > 0 && _odometerController.text.isEmpty) {
               _odometerController.text = currentKm.toString();
             }
@@ -251,9 +252,9 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
       if (mounted) {
         setState(() {
           _customers = loaded;
-          _bayOptions = ['Unassigned', ...loadedBayNames];
+          _bayOptions = ['Unassigned', ...availableBays];
           _selectedBay =
-              loadedBayNames.isNotEmpty ? loadedBayNames.first : 'Unassigned';
+              availableBays.isNotEmpty ? availableBays.first : 'Unassigned';
           _syncCustomerSelection();
           _isLoadingLookups = false;
         });
