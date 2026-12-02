@@ -20,7 +20,18 @@ import 'package:pitmate/shared/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class AdminWorkshopFloorScreen extends ConsumerStatefulWidget {
-  const AdminWorkshopFloorScreen({super.key});
+  const AdminWorkshopFloorScreen({
+    super.key,
+    this.bayRepository,
+    this.orderRepository,
+    this.initialBays,
+    this.initialOrders,
+  });
+
+  final WorkshopBayRepository? bayRepository;
+  final ServiceOrderRepository? orderRepository;
+  final List<WorkshopBayModel>? initialBays;
+  final List<ServiceOrderModel>? initialOrders;
 
   @override
   ConsumerState<AdminWorkshopFloorScreen> createState() =>
@@ -29,20 +40,44 @@ class AdminWorkshopFloorScreen extends ConsumerStatefulWidget {
 
 class _AdminWorkshopFloorScreenState
     extends ConsumerState<AdminWorkshopFloorScreen> {
-  final _bayRepo = WorkshopBayRepository();
-  final _orderRepo = ServiceOrderRepository();
+  late final WorkshopBayRepository _bayRepo;
+  late final ServiceOrderRepository _orderRepo;
 
   List<WorkshopBayModel> _bays = [];
   List<ServiceOrderModel> _allActiveOrders = [];
   List<ServiceOrderModel> _unassignedOrders = [];
   bool _isLoading = true;
   bool _isInitializingBays = false;
+  final Set<String> _togglingBayIds = {};
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
-    _loadFloorData();
+    _bayRepo = widget.bayRepository ?? WorkshopBayRepository();
+    _orderRepo = widget.orderRepository ?? ServiceOrderRepository();
+    if (widget.initialBays != null) {
+      _bays = List.from(widget.initialBays!);
+      _allActiveOrders = List.from(widget.initialOrders ?? const []);
+      _recomputeUnassignedOrders();
+      _isLoading = false;
+    } else {
+      _loadFloorData();
+    }
+  }
+
+  void _recomputeUnassignedOrders() {
+    final occupiedOrderIds = _bays
+        .map((b) => b.currentServiceOrderId)
+        .whereType<String>()
+        .toSet();
+
+    _unassignedOrders = _allActiveOrders.where((order) {
+      return !occupiedOrderIds.contains(order.id) &&
+          (order.status == 'estimate_approved' ||
+              order.status == 'in_progress' ||
+              order.status == 'inspection_pending');
+    }).toList();
   }
 
   SupabaseClient? _tryGetClient() {
@@ -55,7 +90,7 @@ class _AdminWorkshopFloorScreenState
 
   Future<void> _loadFloorData() async {
     final client = _tryGetClient();
-    if (client == null) {
+    if (widget.bayRepository == null && client == null) {
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -73,31 +108,58 @@ class _AdminWorkshopFloorScreenState
       final bays = await _bayRepo.fetchBays();
       final allOrders = await _orderRepo.fetchActiveOrders();
 
-      final occupiedOrderIds = bays
-          .map((b) => b.currentServiceOrderId)
-          .whereType<String>()
-          .toSet();
-
-      final unassigned = allOrders.where((order) {
-        return !occupiedOrderIds.contains(order.id) &&
-            (order.status == 'estimate_approved' ||
-                order.status == 'in_progress' ||
-                order.status == 'inspection_pending');
-      }).toList();
-
       if (!mounted) return;
       setState(() {
         _bays = bays;
         _allActiveOrders = allOrders;
-        _unassignedOrders = unassigned;
+        _recomputeUnassignedOrders();
         _isLoading = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = e.toString();
+        _errorMessage = e.toString().replaceAll('Exception: ', '');
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _toggleBayMaintenance(WorkshopBayModel bay) async {
+    if (bay.isOccupied || _togglingBayIds.contains(bay.id)) return;
+    final nextStatus =
+        bay.isMaintenance ? BayStatus.available : BayStatus.maintenance;
+
+    setState(() => _togglingBayIds.add(bay.id));
+    try {
+      await _bayRepo.setBayStatus(bayId: bay.id, status: nextStatus);
+      await _loadFloorData();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '${bay.name} is now ${nextStatus.label.toUpperCase()}.',
+            ),
+            backgroundColor: nextStatus == BayStatus.maintenance
+                ? AppColors.warning
+                : AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to update bay status: ${e.toString().replaceAll('Exception: ', '')}',
+            ),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _togglingBayIds.remove(bay.id));
+      }
     }
   }
 
@@ -179,7 +241,7 @@ class _AdminWorkshopFloorScreenState
     }
 
     final firstAvailable = _bays.firstWhere(
-      (b) => !b.isOccupied || b.currentServiceOrderId == order.id,
+      (b) => b.isAvailable || b.currentServiceOrderId == order.id,
       orElse: () => _bays.first,
     );
     int selectedBayNum = firstAvailable.bayNumber;
@@ -195,6 +257,13 @@ class _AdminWorkshopFloorScreenState
       builder: (ctx) {
         return StatefulBuilder(
           builder: (context, setModalState) {
+            final selectedBay = _bays
+                .where((b) => b.bayNumber == selectedBayNum)
+                .firstOrNull;
+            final canConfirm = selectedBay != null &&
+                (selectedBay.isAvailable ||
+                    selectedBay.currentServiceOrderId == order.id);
+
             return Padding(
               padding: EdgeInsets.only(
                 left: 20,
@@ -209,12 +278,14 @@ class _AdminWorkshopFloorScreenState
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'ASSIGN VEHICLE TO BAY',
-                        style: AppTypography.headlineMedium(
-                          color: isDark
-                              ? AppColors.textPrimaryDark
-                              : AppColors.graphitePrimary,
+                      Expanded(
+                        child: Text(
+                          'ASSIGN VEHICLE TO BAY',
+                          style: AppTypography.headlineMedium(
+                            color: isDark
+                                ? AppColors.textPrimaryDark
+                                : AppColors.graphitePrimary,
+                          ),
                         ),
                       ),
                       IconButton(
@@ -245,14 +316,18 @@ class _AdminWorkshopFloorScreenState
                   RadioGroup<int>(
                     groupValue: selectedBayNum,
                     onChanged: (val) {
-                      if (val != null) {
-                        setModalState(() => selectedBayNum = val);
-                      }
+                      if (val == null) return;
+                      final target = _bays
+                          .where((b) => b.bayNumber == val)
+                          .firstOrNull;
+                      if (target != null && target.isMaintenance) return;
+                      setModalState(() => selectedBayNum = val);
                     },
                     child: Column(
                       children: _bays.map((existingBay) {
                         final isOccupied = existingBay.isOccupied &&
                             existingBay.currentServiceOrderId != order.id;
+                        final isMaintenance = existingBay.isMaintenance;
 
                         return RadioListTile<int>(
                           value: existingBay.bayNumber,
@@ -264,9 +339,11 @@ class _AdminWorkshopFloorScreenState
                                   style: AppTypography.labelMedium(
                                     color: isOccupied
                                         ? AppColors.danger
-                                        : (isDark
-                                            ? AppColors.textPrimaryDark
-                                            : AppColors.graphitePrimary),
+                                        : isMaintenance
+                                            ? AppColors.warning
+                                            : (isDark
+                                                ? AppColors.textPrimaryDark
+                                                : AppColors.graphitePrimary),
                                   ),
                                   overflow: TextOverflow.ellipsis,
                                 ),
@@ -274,15 +351,21 @@ class _AdminWorkshopFloorScreenState
                               const SizedBox(width: 8),
                               if (isOccupied)
                                 StatusBadge.danger('OCCUPIED')
+                              else if (isMaintenance)
+                                StatusBadge.warning('MAINTENANCE')
                               else
                                 StatusBadge.success('AVAILABLE'),
                             ],
                           ),
-                          subtitle:
-                              isOccupied && existingBay.vehiclePlate != null
-                                  ? Text(
-                                      'Current: ${existingBay.vehiclePlate} (${existingBay.currentOrderNumber ?? ''})',
-                                      style: const TextStyle(fontSize: 12),
+                          subtitle: isOccupied && existingBay.vehiclePlate != null
+                              ? Text(
+                                  'Current: ${existingBay.vehiclePlate} (${existingBay.currentOrderNumber ?? ''})',
+                                  style: const TextStyle(fontSize: 12),
+                                )
+                              : isMaintenance
+                                  ? const Text(
+                                      'Bay locked for maintenance',
+                                      style: TextStyle(fontSize: 12),
                                     )
                                   : null,
                         );
@@ -295,43 +378,48 @@ class _AdminWorkshopFloorScreenState
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.accentRed,
                       foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(48),
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
                         borderRadius: AppSpacing.roundedSmall,
                       ),
                     ),
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      Navigator.pop(ctx);
-                      try {
-                        await _bayRepo.assignBay(
-                          serviceOrderId: order.id,
-                          bayNumber: selectedBayNum,
-                        );
-                        if (mounted) {
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                'Successfully assigned ${order.orderNumber} to Bay 0$selectedBayNum',
-                              ),
-                              backgroundColor: AppColors.success,
-                            ),
-                          );
-                          _loadFloorData();
-                        }
-                      } catch (e) {
-                        if (mounted) {
-                          messenger.showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                e.toString().replaceAll('Exception: ', ''),
-                              ),
-                              backgroundColor: AppColors.danger,
-                            ),
-                          );
-                        }
-                      }
-                    },
+                    onPressed: !canConfirm
+                        ? null
+                        : () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            Navigator.pop(ctx);
+                            try {
+                              await _bayRepo.assignBay(
+                                serviceOrderId: order.id,
+                                bayNumber: selectedBayNum,
+                              );
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      'Successfully assigned ${order.orderNumber} to Bay 0$selectedBayNum',
+                                    ),
+                                    backgroundColor: AppColors.success,
+                                  ),
+                                );
+                                _loadFloorData();
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      e
+                                          .toString()
+                                          .replaceAll('Exception: ', ''),
+                                    ),
+                                    backgroundColor: AppColors.danger,
+                                  ),
+                                );
+                              }
+                            }
+                          },
                     child: const Text(
                       'CONFIRM BAY ASSIGNMENT',
                       style: TextStyle(fontWeight: FontWeight.bold),
@@ -504,42 +592,51 @@ class _AdminWorkshopFloorScreenState
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    iconWidget,
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'WORKSHOP OPERATIONS CONSOLE',
-                            style: AppTypography.headlineSmall(
-                              color: textColor,
-                            ),
-                          ),
-                          Row(
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        iconWidget,
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: AppColors.success,
-                                  shape: BoxShape.circle,
+                              Text(
+                                'WORKSHOP OPERATIONS CONSOLE',
+                                style: AppTypography.headlineSmall(
+                                  color: textColor,
                                 ),
                               ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'LIVE DISPATCH',
-                                style: AppTypography.telemetrySmall(
-                                  color: AppColors.success,
-                                  fontWeight: FontWeight.bold,
-                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.success,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'LIVE DISPATCH',
+                                    style: AppTypography.telemetrySmall(
+                                      color: AppColors.success,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                     badgeWidget,
                   ],
@@ -613,6 +710,177 @@ class _AdminWorkshopFloorScreenState
     );
   }
 
+  void _navigateToRoute(String route) {
+    if (GoRouter.maybeOf(context) != null) {
+      context.go(route);
+    }
+  }
+
+  Widget _buildBayQuickActions(WorkshopBayModel bay) {
+    final status = (bay.currentOrderStatus ?? '').toLowerCase();
+    final orderId = bay.currentServiceOrderId;
+    if (orderId == null || orderId.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    if (status == 'estimate_approved') {
+      return SizedBox(
+        width: double.infinity,
+        child: ElevatedButton.icon(
+          key: Key('btn_dispatch_bay_${bay.bayNumber}'),
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            backgroundColor: AppColors.accentRed,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: AppSpacing.roundedSmall,
+            ),
+          ),
+          icon: const Icon(Icons.send_rounded, size: 16),
+          label: const Text('DISPATCH OPERATIONS'),
+          onPressed: () => _openDispatchModalForBay(bay),
+        ),
+      );
+    }
+
+    if (status == 'in_progress') {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          OutlinedButton.icon(
+            key: Key('btn_bay_action_${bay.bayNumber}'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(44, 44),
+            ),
+            icon: const Icon(Icons.fact_check_outlined, size: 16),
+            label: const Text('INSPECTION REVIEW'),
+            onPressed: () => _navigateToRoute(
+              '${RoutePaths.adminInspectionReview}?orderId=$orderId',
+            ),
+          ),
+          ElevatedButton.icon(
+            key: Key('btn_dispatch_bay_${bay.bayNumber}'),
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(44, 44),
+              backgroundColor: AppColors.accentRed,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: AppSpacing.roundedSmall,
+              ),
+            ),
+            icon: const Icon(Icons.send_rounded, size: 16),
+            label: const Text('DISPATCH OPS'),
+            onPressed: () => _openDispatchModalForBay(bay),
+          ),
+        ],
+      );
+    }
+
+    if (status == 'qc_pending') {
+      return SizedBox(
+        width: double.infinity,
+        child: ElevatedButton.icon(
+          key: Key('btn_bay_action_${bay.bayNumber}'),
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            backgroundColor: AppColors.info,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: AppSpacing.roundedSmall,
+            ),
+          ),
+          icon: const Icon(Icons.verified_outlined, size: 16),
+          label: const Text('QUALITY CONTROL'),
+          onPressed: () => _navigateToRoute(RoutePaths.adminQualityControl),
+        ),
+      );
+    }
+
+    if (status == 'completed') {
+      return Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          ElevatedButton.icon(
+            key: Key('btn_bay_action_${bay.bayNumber}'),
+            style: ElevatedButton.styleFrom(
+              minimumSize: const Size(44, 44),
+              backgroundColor: AppColors.success,
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: AppSpacing.roundedSmall,
+              ),
+            ),
+            icon: const Icon(Icons.receipt_long_outlined, size: 16),
+            label: const Text('INVOICES'),
+            onPressed: () => _navigateToRoute(RoutePaths.adminInvoices),
+          ),
+          OutlinedButton.icon(
+            key: Key('btn_bay_handover_${bay.bayNumber}'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(44, 44),
+            ),
+            icon: const Icon(Icons.key_outlined, size: 16),
+            label: const Text('HANDOVER'),
+            onPressed: () => _navigateToRoute(RoutePaths.adminHandover),
+          ),
+        ],
+      );
+    }
+
+    if (status == 'closed') {
+      return SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          key: Key('btn_bay_action_${bay.bayNumber}'),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+          ),
+          icon: const Icon(Icons.key_outlined, size: 16),
+          label: const Text('VEHICLE HANDOVER'),
+          onPressed: () => _navigateToRoute(RoutePaths.adminHandover),
+        ),
+      );
+    }
+
+    // Default for intake_pending, inspection_*, estimate_pending, estimate_rejected
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        ElevatedButton.icon(
+          key: Key('btn_bay_action_${bay.bayNumber}'),
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            backgroundColor: AppColors.info,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: AppSpacing.roundedSmall,
+            ),
+          ),
+          icon: const Icon(Icons.fact_check_outlined, size: 16),
+          label: const Text('INSPECTION REVIEW'),
+          onPressed: () => _navigateToRoute(
+            '${RoutePaths.adminInspectionReview}?orderId=$orderId',
+          ),
+        ),
+        if (status == 'estimate_pending' || status == 'estimate_rejected')
+          OutlinedButton.icon(
+            key: Key('btn_bay_estimate_${bay.bayNumber}'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(44, 44),
+            ),
+            icon: const Icon(Icons.calculate_outlined, size: 16),
+            label: const Text('ESTIMATE'),
+            onPressed: () => _navigateToRoute(
+              '${RoutePaths.adminEstimateBuilder}?orderId=$orderId',
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildBaysGrid(bool isDark, Color textColor) {
     if (_bays.isEmpty) {
       return PitCard(
@@ -656,6 +924,7 @@ class _AdminWorkshopFloorScreenState
               ElevatedButton.icon(
                 key: const Key('btn_initialize_bays'),
                 style: ElevatedButton.styleFrom(
+                  minimumSize: const Size(44, 44),
                   backgroundColor: AppColors.accentRed,
                   foregroundColor: Colors.white,
                 ),
@@ -693,16 +962,16 @@ class _AdminWorkshopFloorScreenState
                 ? (constraints.maxWidth - (crossAxisCount - 1) * 12) /
                     crossAxisCount
                 : constraints.maxWidth;
-            final canDispatch =
-                bay.isOccupied &&
-                bay.currentOrderStatus == 'estimate_approved' &&
-                bay.currentServiceOrderId != null;
+            final isToggling = _togglingBayIds.contains(bay.id);
 
             return SizedBox(
               width: cardWidth,
               child: PitCard(
-                accentBorderLeft:
-                    bay.isOccupied ? AppColors.accentRed : AppColors.success,
+                accentBorderLeft: bay.isOccupied
+                    ? AppColors.accentRed
+                    : bay.isMaintenance
+                        ? AppColors.warning
+                        : AppColors.success,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -722,6 +991,8 @@ class _AdminWorkshopFloorScreenState
                         const SizedBox(width: 8),
                         if (bay.isOccupied)
                           StatusBadge.danger('OCCUPIED')
+                        else if (bay.isMaintenance)
+                          StatusBadge.warning('MAINTENANCE')
                         else
                           StatusBadge.success('AVAILABLE'),
                       ],
@@ -758,42 +1029,67 @@ class _AdminWorkshopFloorScreenState
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Order: ${bay.currentOrderNumber ?? ''} (${bay.currentOrderStatus ?? 'active'})',
+                        'Order: ${bay.currentOrderNumber ?? ''} (${(bay.currentOrderStatus ?? 'active').replaceAll('_', ' ')})',
                         style: AppTypography.telemetrySmall(
                           color: isDark
                               ? AppColors.textMutedDark
                               : AppColors.textMutedLight,
                         ),
                       ),
-                      if (canDispatch) ...[
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            key: Key('btn_dispatch_bay_${bay.bayNumber}'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.accentRed,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: AppSpacing.roundedSmall,
-                              ),
-                            ),
-                            icon: const Icon(Icons.send_rounded, size: 16),
-                            label: const Text('DISPATCH OPERATIONS'),
-                            onPressed: () => _openDispatchModalForBay(bay),
-                          ),
-                        ),
-                      ],
+                      const SizedBox(height: 10),
+                      _buildBayQuickActions(bay),
                     ] else ...[
                       Container(
-                        height: 54,
+                        constraints: const BoxConstraints(minHeight: 44),
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          'Ready to receive next vehicle operation.',
+                          bay.isMaintenance
+                              ? 'Bay is in maintenance mode and excluded from intake.'
+                              : 'Ready to receive next vehicle operation.',
                           style: AppTypography.bodySmall(
                             color: isDark
                                 ? AppColors.textMutedDark
                                 : AppColors.textMutedLight,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          key: Key('btn_toggle_maintenance_${bay.bayNumber}'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            foregroundColor: bay.isMaintenance
+                                ? AppColors.success
+                                : AppColors.warning,
+                            side: BorderSide(
+                              color: bay.isMaintenance
+                                  ? AppColors.success
+                                  : AppColors.warning,
+                            ),
+                          ),
+                          onPressed: isToggling
+                              ? null
+                              : () => _toggleBayMaintenance(bay),
+                          icon: isToggling
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  bay.isMaintenance
+                                      ? Icons.check_circle_outline
+                                      : Icons.build_outlined,
+                                  size: 16,
+                                ),
+                          label: Text(
+                            bay.isMaintenance
+                                ? 'SET AVAILABLE'
+                                : 'SET MAINTENANCE',
                           ),
                         ),
                       ),

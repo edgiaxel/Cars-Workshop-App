@@ -36,11 +36,22 @@ class BookingRepository {
         .toList();
   }
 
+  Future<List<Map<String, dynamic>>> fetchCustomersWithVehicles() async {
+    final response = await _supabase
+        .from('customers')
+        .select(
+          'id, full_name, phone_number, email, customer_type, company_name, vehicles(id, license_plate, make, model, year)',
+        )
+        .order('full_name', ascending: true);
+
+    return List<Map<String, dynamic>>.from(response as List);
+  }
+
   Future<BookingModel> createBooking(Map<String, dynamic> data) async {
     final response = await _supabase
         .from('bookings')
         .insert(data)
-        .select('*, vehicles(license_plate, make, model)')
+        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model)')
         .single();
 
     return BookingModel.fromJson(response);

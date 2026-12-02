@@ -14,10 +14,20 @@ class DispatchOperationsModal extends StatefulWidget {
     super.key,
     required this.serviceOrder,
     required this.onDispatched,
+    this.operationsRepository,
+    this.bayRepository,
+    this.initialMechanics,
+    this.initialBays,
+    this.initialApprovedItems,
   });
 
   final ServiceOrderModel serviceOrder;
   final VoidCallback onDispatched;
+  final ServiceOperationsRepository? operationsRepository;
+  final WorkshopBayRepository? bayRepository;
+  final List<Map<String, dynamic>>? initialMechanics;
+  final List<WorkshopBayModel>? initialBays;
+  final List<Map<String, dynamic>>? initialApprovedItems;
 
   @override
   State<DispatchOperationsModal> createState() =>
@@ -26,6 +36,7 @@ class DispatchOperationsModal extends StatefulWidget {
 
 class _DraftOperation {
   _DraftOperation({
+    this.estimateItemId,
     String title = '',
     String description = '',
     this.estimatedDurationMinutes = 45,
@@ -41,11 +52,13 @@ class _DraftOperation {
               'Complete operation & torque verification',
             ];
 
+  final String? estimateItemId;
   final TextEditingController titleController;
   final TextEditingController descriptionController;
   final TextEditingController durationController;
   int estimatedDurationMinutes;
   String priority;
+  String? assignedMechanicId;
   final List<String> checklists;
 
   void dispose() {
@@ -56,8 +69,8 @@ class _DraftOperation {
 }
 
 class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
-  final _operationsRepo = ServiceOperationsRepository();
-  final _bayRepo = WorkshopBayRepository();
+  late final ServiceOperationsRepository _operationsRepo;
+  late final WorkshopBayRepository _bayRepo;
 
   bool _isLoadingData = true;
   bool _isSubmitting = false;
@@ -67,12 +80,100 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
   List<WorkshopBayModel> _bays = [];
   int? _selectedBayNumber;
   String? _selectedLeadMechanicId;
+  final Set<String> _selectedHelperMechanicIds = {};
   final List<_DraftOperation> _operations = [];
 
   @override
   void initState() {
     super.initState();
-    _loadDispatchContext();
+    _operationsRepo = widget.operationsRepository ?? ServiceOperationsRepository();
+    _bayRepo = widget.bayRepository ?? WorkshopBayRepository();
+    if (widget.initialMechanics != null && widget.initialBays != null) {
+      _initFromInjectedData();
+    } else {
+      _loadDispatchContext();
+    }
+  }
+
+  void _initFromInjectedData() {
+    final mechList = List<Map<String, dynamic>>.from(widget.initialMechanics!);
+    final baysList = List<WorkshopBayModel>.from(widget.initialBays!);
+    final approvedItems = List<Map<String, dynamic>>.from(
+      widget.initialApprovedItems ?? const [],
+    );
+
+    _populateDraftOperations(approvedItems);
+    _mechanics = mechList;
+    _bays = baysList;
+    _selectedBayNumber = _resolveInitialBayNumber(baysList);
+    _selectedLeadMechanicId =
+        mechList.isNotEmpty ? mechList.first['id'] as String? : null;
+    _isLoadingData = false;
+  }
+
+  int? _resolveInitialBayNumber(List<WorkshopBayModel> baysList) {
+    for (final bay in baysList) {
+      if (bay.currentServiceOrderId == widget.serviceOrder.id) {
+        return bay.bayNumber;
+      }
+    }
+    if (widget.serviceOrder.assignedBay != null) {
+      final match = RegExp(r'(\d+)').firstMatch(
+        widget.serviceOrder.assignedBay!,
+      );
+      if (match != null) {
+        final parsed = int.tryParse(match.group(1) ?? '');
+        if (parsed != null && baysList.any((b) => b.bayNumber == parsed)) {
+          return parsed;
+        }
+      }
+    }
+    if (baysList.isNotEmpty) {
+      final availableBay = baysList.cast<WorkshopBayModel?>().firstWhere(
+            (b) => b != null && b.isAvailable,
+            orElse: () => baysList.first,
+          );
+      return availableBay?.bayNumber;
+    }
+    return null;
+  }
+
+  void _populateDraftOperations(List<Map<String, dynamic>> approvedItems) {
+    for (final op in _operations) {
+      op.dispose();
+    }
+    _operations.clear();
+
+    if (approvedItems.isNotEmpty) {
+      for (final item in approvedItems) {
+        final desc = (item['description'] as String? ?? '').trim();
+        final type = (item['item_type'] as String? ?? 'service').trim();
+        _operations.add(
+          _DraftOperation(
+            estimateItemId: item['id'] as String?,
+            title: desc.isNotEmpty ? desc : 'Approved $type Operation',
+            description: 'Execute approved ${type.toUpperCase()} work: $desc',
+            estimatedDurationMinutes: type == 'labor' ? 60 : 45,
+            priority: 'medium',
+            checklists: [
+              'Verify specs & prepare components for $desc',
+              'Complete work and confirm safety check',
+            ],
+          ),
+        );
+      }
+    } else {
+      _operations.add(
+        _DraftOperation(
+          title: widget.serviceOrder.customerComplaint.isNotEmpty
+              ? 'Service: ${widget.serviceOrder.customerComplaint}'
+              : '',
+          description: '',
+          estimatedDurationMinutes: 60,
+          priority: 'medium',
+        ),
+      );
+    }
   }
 
   @override
@@ -116,97 +217,70 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
 
       final baysFuture = _bayRepo.fetchBays();
 
-      final estimateFuture = client
+      final approvedEstimatesFuture = client
           .from('estimates')
-          .select('id, status')
+          .select('id, status, revision_number, is_supplementary')
           .eq('service_order_id', widget.serviceOrder.id)
-          .neq('status', 'superseded')
-          .order('revision_number', ascending: false)
-          .limit(1)
-          .maybeSingle();
+          .inFilter('status', ['approved', 'partially_approved'])
+          .order('revision_number', ascending: true);
+
+      final existingTasksFuture = client
+          .from('service_order_tasks')
+          .select('estimate_item_id')
+          .eq('service_order_id', widget.serviceOrder.id);
 
       final results = await Future.wait<dynamic>([
         mechanicsFuture.then((r) => r),
         baysFuture,
-        estimateFuture.then((r) => r),
+        approvedEstimatesFuture.then((r) => r),
+        existingTasksFuture.then((r) => r),
       ]);
 
       final mechList = List<Map<String, dynamic>>.from(results[0] as List);
       final baysList = results[1] as List<WorkshopBayModel>;
-      final estMap = results[2] as Map<String, dynamic>?;
+      var estimateRows = List<Map<String, dynamic>>.from(results[2] as List);
+      final existingDispatchedItemIds = (results[3] as List)
+          .map((r) => (r as Map<String, dynamic>)['estimate_item_id'] as String?)
+          .whereType<String>()
+          .toSet();
+
+      if (estimateRows.isEmpty) {
+        final fallbackEst = await client
+            .from('estimates')
+            .select('id, status')
+            .eq('service_order_id', widget.serviceOrder.id)
+            .neq('status', 'superseded')
+            .order('revision_number', ascending: false)
+            .limit(1)
+            .maybeSingle();
+        if (fallbackEst != null) {
+          estimateRows = [fallbackEst];
+        }
+      }
 
       List<Map<String, dynamic>> approvedItems = [];
-      if (estMap != null && estMap['id'] != null) {
+      final estimateIds = estimateRows
+          .map((e) => e['id'] as String?)
+          .whereType<String>()
+          .toList();
+      if (estimateIds.isNotEmpty) {
         final itemsRaw = await client
             .from('estimate_items')
             .select()
-            .eq('estimate_id', estMap['id'] as String)
+            .inFilter('estimate_id', estimateIds)
             .eq('authorization_status', 'approved')
             .order('created_at', ascending: true);
-        approvedItems = List<Map<String, dynamic>>.from(itemsRaw as List);
+        final allApproved = List<Map<String, dynamic>>.from(itemsRaw as List);
+        final pendingToDispatch = allApproved
+            .where((item) => !existingDispatchedItemIds.contains(item['id']))
+            .toList();
+        approvedItems = pendingToDispatch.isNotEmpty
+            ? pendingToDispatch
+            : (existingDispatchedItemIds.isEmpty ? allApproved : []);
       }
 
-      // Resolve default bay: bay already holding this order -> assignedBay string -> first available bay
-      int? initialBayNum;
-      for (final bay in baysList) {
-        if (bay.currentServiceOrderId == widget.serviceOrder.id) {
-          initialBayNum = bay.bayNumber;
-          break;
-        }
-      }
-      if (initialBayNum == null && widget.serviceOrder.assignedBay != null) {
-        final match = RegExp(r'(\d+)').firstMatch(
-          widget.serviceOrder.assignedBay!,
-        );
-        if (match != null) {
-          final parsed = int.tryParse(match.group(1) ?? '');
-          if (parsed != null && baysList.any((b) => b.bayNumber == parsed)) {
-            initialBayNum = parsed;
-          }
-        }
-      }
-      if (initialBayNum == null && baysList.isNotEmpty) {
-        final availableBay = baysList.cast<WorkshopBayModel?>().firstWhere(
-              (b) => b != null && b.isAvailable,
-              orElse: () => baysList.first,
-            );
-        initialBayNum = availableBay?.bayNumber;
-      }
-
-      for (final op in _operations) {
-        op.dispose();
-      }
-      _operations.clear();
-
-      if (approvedItems.isNotEmpty) {
-        for (final item in approvedItems) {
-          final desc = (item['description'] as String? ?? '').trim();
-          final type = (item['item_type'] as String? ?? 'service').trim();
-          _operations.add(
-            _DraftOperation(
-              title: desc.isNotEmpty ? desc : 'Approved $type Operation',
-              description: 'Execute approved ${type.toUpperCase()} work: $desc',
-              estimatedDurationMinutes: type == 'labor' ? 60 : 45,
-              priority: 'medium',
-              checklists: [
-                'Verify specs & prepare components for $desc',
-                'Complete work and confirm safety check',
-              ],
-            ),
-          );
-        }
-      } else {
-        _operations.add(
-          _DraftOperation(
-            title: widget.serviceOrder.customerComplaint.isNotEmpty
-                ? 'Service: ${widget.serviceOrder.customerComplaint}'
-                : '',
-            description: '',
-            estimatedDurationMinutes: 60,
-            priority: 'medium',
-          ),
-        );
-      }
+      final initialBayNum = _resolveInitialBayNumber(baysList);
+      _populateDraftOperations(approvedItems);
 
       if (!mounted) return;
       setState(() {
@@ -215,6 +289,7 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
         _selectedBayNumber = initialBayNum;
         _selectedLeadMechanicId =
             mechList.isNotEmpty ? mechList.first['id'] as String? : null;
+        _selectedHelperMechanicIds.remove(_selectedLeadMechanicId);
         _isLoadingData = false;
       });
     } catch (e) {
@@ -294,6 +369,20 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
       return;
     }
 
+    final selectedBay =
+        _bays.where((b) => b.bayNumber == _selectedBayNumber).firstOrNull;
+    if (selectedBay != null &&
+        selectedBay.isMaintenance &&
+        selectedBay.currentServiceOrderId != widget.serviceOrder.id) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Selected bay is under maintenance. Choose an available bay.'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+      return;
+    }
+
     final payloadTasks = <Map<String, dynamic>>[];
     for (final op in _operations) {
       final title = op.titleController.text.trim();
@@ -322,9 +411,11 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
       }
 
       payloadTasks.add({
+        if (op.estimateItemId != null && op.estimateItemId!.isNotEmpty)
+          'estimate_item_id': op.estimateItemId,
         'title': title,
         'description': op.descriptionController.text.trim(),
-        'assigned_mechanic_id': _selectedLeadMechanicId,
+        'assigned_mechanic_id': op.assignedMechanicId ?? _selectedLeadMechanicId,
         'estimated_duration_minutes': mins > 0 ? mins : 30,
         'priority': op.priority,
         'checklists': cleanChecklists,
@@ -337,6 +428,7 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
         serviceOrderId: widget.serviceOrder.id,
         leadMechanicId: _selectedLeadMechanicId,
         bayNumber: _selectedBayNumber,
+        helperMechanicIds: _selectedHelperMechanicIds.toList(),
         tasks: payloadTasks,
       );
 
@@ -476,10 +568,14 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                                     );
                                   },
                                 ),
+                                const SizedBox(height: 16),
+                                _buildHelperMechanicsSelector(isDark, textColor),
                                 const SizedBox(height: 20),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
+                                Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 6,
                                   children: [
                                     Text(
                                       'OPERATIONS & CHECKLISTS (${_operations.length})',
@@ -490,6 +586,9 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                                     ),
                                     TextButton.icon(
                                       key: const Key('btn_add_dispatch_op'),
+                                      style: TextButton.styleFrom(
+                                        minimumSize: const Size(44, 44),
+                                      ),
                                       onPressed: _addOperation,
                                       icon: const Icon(Icons.add, size: 16),
                                       label: const Text('ADD OPERATION'),
@@ -509,18 +608,24 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                           ),
               ),
               const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
+              Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
                 children: [
                   TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                    ),
                     onPressed:
                         _isSubmitting ? null : () => Navigator.pop(context),
                     child: const Text('CANCEL'),
                   ),
-                  const SizedBox(width: 12),
                   ElevatedButton.icon(
                     key: const Key('btn_confirm_dispatch'),
                     style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(44, 44),
                       backgroundColor: AppColors.accentRed,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(
@@ -585,7 +690,10 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
         else
           DropdownButtonFormField<int>(
             key: const Key('dropdown_dispatch_bay'),
-            initialValue: _selectedBayNumber,
+            isExpanded: true,
+            initialValue: _bays.any((b) => b.bayNumber == _selectedBayNumber)
+                ? _selectedBayNumber
+                : null,
             decoration: InputDecoration(
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 12,
@@ -636,7 +744,10 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
         else
           DropdownButtonFormField<String>(
             key: const Key('dropdown_dispatch_mechanic'),
-            initialValue: _selectedLeadMechanicId,
+            isExpanded: true,
+            initialValue: _mechanics.any((m) => m['id'] == _selectedLeadMechanicId)
+                ? _selectedLeadMechanicId
+                : null,
             decoration: InputDecoration(
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 12,
@@ -658,8 +769,57 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                 ),
               );
             }).toList(),
-            onChanged: (v) => setState(() => _selectedLeadMechanicId = v),
+            onChanged: (v) => setState(() {
+              _selectedLeadMechanicId = v;
+              if (v != null) {
+                _selectedHelperMechanicIds.remove(v);
+              }
+            }),
           ),
+      ],
+    );
+  }
+
+  Widget _buildHelperMechanicsSelector(bool isDark, Color textColor) {
+    final candidates =
+        _mechanics.where((m) => m['id'] != _selectedLeadMechanicId).toList();
+    if (candidates.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'HELPER MECHANICS (OPTIONAL)',
+          style: AppTypography.labelSmall(
+            color: isDark
+                ? AppColors.textMutedDark
+                : AppColors.textMutedLight,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: candidates.map((m) {
+            final id = m['id'] as String;
+            final name = (m['full_name'] as String?) ?? 'Mechanic';
+            final selected = _selectedHelperMechanicIds.contains(id);
+            return FilterChip(
+              key: Key('chip_helper_mechanic_$id'),
+              label: Text(name),
+              selected: selected,
+              onSelected: (isSelected) {
+                setState(() {
+                  if (isSelected) {
+                    _selectedHelperMechanicIds.add(id);
+                  } else {
+                    _selectedHelperMechanicIds.remove(id);
+                  }
+                });
+              },
+            );
+          }).toList(),
+        ),
       ],
     );
   }
@@ -755,6 +915,44 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                 ),
               ],
             ),
+            if (_mechanics.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String?>(
+                key: Key('dropdown_op_mechanic_$idx'),
+                initialValue: op.assignedMechanicId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Assigned Mechanic',
+                  isDense: true,
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text(
+                      'Default: Lead Mechanic',
+                      style: TextStyle(fontSize: 13, color: textColor),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  ..._mechanics.map((m) {
+                    final id = m['id'] as String;
+                    final name = (m['full_name'] as String?) ?? 'Mechanic';
+                    return DropdownMenuItem<String?>(
+                      value: id,
+                      child: Text(
+                        name,
+                        style: TextStyle(fontSize: 13, color: textColor),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }),
+                ],
+                onChanged: (val) {
+                  setState(() => op.assignedMechanicId = val);
+                },
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,

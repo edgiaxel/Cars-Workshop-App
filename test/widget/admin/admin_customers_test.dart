@@ -108,5 +108,154 @@ void main() {
       expect(find.text('B 4321 KLS'), findsOneWidget);
       expect(find.text('+62 819-0011-2233'), findsOneWidget);
     });
+
+    testWidgets('edits customer profile and adds normalized vehicle cleanly', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      Map<String, dynamic>? editedPayload;
+      Map<String, dynamic>? addedVehiclePayload;
+      final customers = <AdminCustomerEntry>[
+        const AdminCustomerEntry(
+          id: 'cust-edit-1',
+          fullName: 'Budi Santoso',
+          phoneNumber: '+62 812-0000-1111',
+          email: 'budi@example.com',
+          customerType: CustomerType.registered,
+          accountTier: 'individual',
+          vehicles: ['B 1111 AA • Honda Civic'],
+          totalVisits: 2,
+          lastVisitDate: '2026-12-01',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: AdminCustomersScreen(
+              initialCustomers: customers,
+              onEditCustomerOverride: (customerId, payload) async {
+                editedPayload = payload;
+                final updated = AdminCustomerEntry(
+                  id: customerId,
+                  fullName: payload['full_name'] as String,
+                  phoneNumber: payload['phone_number'] as String? ?? '',
+                  email: payload['email'] as String? ?? '',
+                  customerType: CustomerType.registered,
+                  accountTier: payload['customer_type'] as String? ?? 'individual',
+                  companyName: payload['company_name'] as String?,
+                  vehicles: customers[0].vehicles,
+                  totalVisits: customers[0].totalVisits,
+                  lastVisitDate: customers[0].lastVisitDate,
+                );
+                customers[0] = updated;
+                return updated;
+              },
+              onAddVehicleOverride: (customerId, payload) async {
+                addedVehiclePayload = payload;
+                customers[0] = AdminCustomerEntry(
+                  id: customers[0].id,
+                  fullName: customers[0].fullName,
+                  phoneNumber: customers[0].phoneNumber,
+                  email: customers[0].email,
+                  customerType: customers[0].customerType,
+                  accountTier: customers[0].accountTier,
+                  companyName: customers[0].companyName,
+                  vehicles: [
+                    ...customers[0].vehicles,
+                    '${payload['license_plate']} • ${payload['make']} ${payload['model']}',
+                  ],
+                  totalVisits: customers[0].totalVisits,
+                  lastVisitDate: customers[0].lastVisitDate,
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_edit_customer_cust-edit-1')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('edit-customer-type-company')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('edit-customer-company-input')),
+        'PT PitMate Jaya',
+      );
+      await tester.enterText(
+        find.byKey(const Key('edit-customer-name-input')),
+        'Budi Fleet Lead',
+      );
+      await tester.tap(find.byKey(const Key('submit-edit-customer-button')));
+      await tester.pumpAndSettle();
+
+      expect(editedPayload?['customer_type'], 'company');
+      expect(editedPayload?['company_name'], 'PT PitMate Jaya');
+      expect(find.text('Budi Fleet Lead'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('btn_add_vehicle_cust-edit-1')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('add-vehicle-plate-input')),
+        ' b 7788 rtx ',
+      );
+      await tester.enterText(
+        find.byKey(const Key('add-vehicle-make-input')),
+        'Toyota',
+      );
+      await tester.enterText(
+        find.byKey(const Key('add-vehicle-model-input')),
+        'GR86',
+      );
+      await tester.enterText(
+        find.byKey(const Key('add-vehicle-year-input')),
+        '2024',
+      );
+      await tester.tap(find.byKey(const Key('submit-add-vehicle-button')));
+      await tester.pumpAndSettle();
+
+      expect(addedVehiclePayload?['license_plate'], 'B 7788 RTX');
+      expect(addedVehiclePayload?['year'], 2024);
+    });
+
+    testWidgets('renders customer cards cleanly without overflow on 375px mobile', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(375, 812);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: AdminCustomersScreen(
+              initialCustomers: [
+                AdminCustomerEntry(
+                  id: 'cust-mob-1',
+                  fullName: 'Very Long Fleet Coordinator Name Test',
+                  phoneNumber: '+62 812-3456-7890',
+                  email: 'fleet@workshop.local',
+                  customerType: CustomerType.registered,
+                  accountTier: 'company',
+                  companyName: 'PT Motorsport Indonesia',
+                  vehicles: ['B 9999 EVO • Mitsubishi Lancer Evolution IX'],
+                  totalVisits: 5,
+                  lastVisitDate: '2026-12-01',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('btn_edit_customer_cust-mob-1')), findsOneWidget);
+      expect(find.byKey(const Key('btn_add_vehicle_cust-mob-1')), findsOneWidget);
+    });
   });
 }

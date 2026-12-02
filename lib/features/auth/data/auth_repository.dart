@@ -99,21 +99,35 @@ class AuthRepository implements IAuthRepository {
 
       final profileResult = await fetchCurrentUserProfile();
       return await profileResult.when(
-        success: (profile) {
-          if (profile != null) {
-            return Result.success(profile);
+        success: (profile) async {
+          final resolvedProfile = profile ??
+              UserProfile(
+                id: user.id,
+                role: UserRole.fromString(user.userMetadata?['role'] as String?),
+                fullName: (user.userMetadata?['full_name'] ??
+                        user.userMetadata?['fullName'] ??
+                        user.email?.split('@').first) as String? ??
+                    'User',
+                phoneNumber: (user.userMetadata?['phone_number'] ??
+                    user.userMetadata?['phone'] ??
+                    user.phone) as String?,
+                customerType:
+                    (user.userMetadata?['customer_type'] as String?) ??
+                        'individual',
+                companyName: user.userMetadata?['company_name'] as String?,
+                isEmailVerified: user.emailConfirmedAt != null,
+              );
+
+          if (resolvedProfile.role == UserRole.customer) {
+            await _ensureCustomerRecordSafely(
+              fullName: resolvedProfile.fullName,
+              phone: resolvedProfile.phoneNumber,
+              customerType: resolvedProfile.customerType,
+              companyName: resolvedProfile.companyName,
+            );
           }
-          final fallback = UserProfile(
-            id: user.id,
-            role: UserRole.fromString(user.userMetadata?['role'] as String?),
-            fullName: (user.userMetadata?['full_name'] ??
-                    user.userMetadata?['fullName'] ??
-                    user.email?.split('@').first) as String? ??
-                'User',
-            phoneNumber: (user.userMetadata?['phone'] ?? user.phone) as String?,
-            isEmailVerified: user.emailConfirmedAt != null,
-          );
-          return Result.success(fallback);
+
+          return Result.success(resolvedProfile);
         },
         failure: (err) => Result.failure(err),
       );
@@ -147,16 +161,22 @@ class AuthRepository implements IAuthRepository {
   ]) async {
     try {
       final normalizedEmail = email.trim();
+      final trimmedName = fullName.trim();
+      final trimmedPhone = phone?.trim();
+      final trimmedCompany = companyName?.trim();
       final response = await _client.auth.signUp(
         email: normalizedEmail,
         password: password,
         data: {
-          'full_name': fullName.trim(),
-          if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+          'full_name': trimmedName,
+          if (trimmedPhone != null && trimmedPhone.isNotEmpty) ...{
+            'phone_number': trimmedPhone,
+            'phone': trimmedPhone,
+          },
           'role': 'customer',
           'customer_type': customerType,
-          if (companyName != null && companyName.trim().isNotEmpty)
-            'company_name': companyName.trim(),
+          if (trimmedCompany != null && trimmedCompany.isNotEmpty)
+            'company_name': trimmedCompany,
         },
       );
 
@@ -171,32 +191,26 @@ class AuthRepository implements IAuthRepository {
       final profile = UserProfile(
         id: user.id,
         role: UserRole.customer,
-        fullName: fullName.trim(),
-        phoneNumber: phone?.trim(),
+        fullName: trimmedName,
+        phoneNumber:
+            (trimmedPhone != null && trimmedPhone.isNotEmpty) ? trimmedPhone : null,
         customerType: customerType,
-        companyName: companyName?.trim(),
+        companyName: (trimmedCompany != null && trimmedCompany.isNotEmpty)
+            ? trimmedCompany
+            : null,
         isEmailVerified: isVerified,
         createdAt: DateTime.now(),
         updatedAt: DateTime.now(),
       );
 
-      // Attempt initial profile & customer upsert if authenticated session exists
+      // Ensure customer record exists via trusted RPC when an authenticated session is active.
       if (response.session != null) {
-        try {
-          await _client.from('profiles').upsert(profile.toJson());
-          await _client.from('customers').upsert({
-            'profile_id': user.id,
-            'full_name': fullName.trim(),
-            'phone_number': phone?.trim(),
-            'email': normalizedEmail,
-            'customer_type': customerType,
-            if (companyName != null && companyName.trim().isNotEmpty)
-              'company_name': companyName.trim(),
-            'is_guest': false,
-          });
-        } catch (_) {
-          // May be handled by server database trigger
-        }
+        await _ensureCustomerRecordSafely(
+          fullName: trimmedName,
+          phone: trimmedPhone,
+          customerType: customerType,
+          companyName: trimmedCompany,
+        );
       }
 
       return Result.success(profile);
@@ -250,30 +264,60 @@ class AuthRepository implements IAuthRepository {
 
       final profileResult = await fetchCurrentUserProfile();
       return await profileResult.when(
-        success: (profile) {
+        success: (profile) async {
           final updated = (profile ??
                   UserProfile(
                     id: user.id,
-                    role: UserRole.customer,
+                    role: UserRole.fromString(
+                      user.userMetadata?['role'] as String?,
+                    ),
                     fullName: (user.userMetadata?['full_name'] ??
                             email.split('@').first) as String? ??
                         '',
-                    phoneNumber: user.userMetadata?['phone'] as String?,
+                    phoneNumber: (user.userMetadata?['phone_number'] ??
+                        user.userMetadata?['phone']) as String?,
+                    customerType:
+                        (user.userMetadata?['customer_type'] as String?) ??
+                            'individual',
+                    companyName: user.userMetadata?['company_name'] as String?,
                   ))
               .copyWith(isEmailVerified: true);
+
+          if (updated.role == UserRole.customer) {
+            await _ensureCustomerRecordSafely(
+              fullName: updated.fullName,
+              phone: updated.phoneNumber,
+              customerType: updated.customerType,
+              companyName: updated.companyName,
+            );
+          }
+
           return Result.success(updated);
         },
-        failure: (_) => Result.success(
-          UserProfile(
+        failure: (_) async {
+          final fallback = UserProfile(
             id: user.id,
-            role: UserRole.customer,
+            role: UserRole.fromString(user.userMetadata?['role'] as String?),
             fullName: (user.userMetadata?['full_name'] ?? email.split('@').first)
                 as String? ??
                 '',
-            phoneNumber: user.userMetadata?['phone'] as String?,
+            phoneNumber: (user.userMetadata?['phone_number'] ??
+                user.userMetadata?['phone']) as String?,
+            customerType:
+                (user.userMetadata?['customer_type'] as String?) ?? 'individual',
+            companyName: user.userMetadata?['company_name'] as String?,
             isEmailVerified: true,
-          ),
-        ),
+          );
+          if (fallback.role == UserRole.customer) {
+            await _ensureCustomerRecordSafely(
+              fullName: fallback.fullName,
+              phone: fallback.phoneNumber,
+              customerType: fallback.customerType,
+              companyName: fallback.companyName,
+            );
+          }
+          return Result.success(fallback);
+        },
       );
     } on sb.AuthException catch (e) {
       return Result.failure(
@@ -405,6 +449,12 @@ class AuthRepository implements IAuthRepository {
       if (data != null) {
         final profile = UserProfile.fromJson({
           ...data,
+          if (data['customer_type'] == null &&
+              user.userMetadata?['customer_type'] != null)
+            'customer_type': user.userMetadata?['customer_type'],
+          if (data['company_name'] == null &&
+              user.userMetadata?['company_name'] != null)
+            'company_name': user.userMetadata?['company_name'],
           'is_email_verified': user.emailConfirmedAt != null,
         });
         return Result.success(profile);
@@ -418,7 +468,12 @@ class AuthRepository implements IAuthRepository {
                 user.userMetadata?['fullName'] ??
                 user.email?.split('@').first) as String? ??
             'User',
-        phoneNumber: (user.userMetadata?['phone'] ?? user.phone) as String?,
+        phoneNumber: (user.userMetadata?['phone_number'] ??
+            user.userMetadata?['phone'] ??
+            user.phone) as String?,
+        customerType:
+            (user.userMetadata?['customer_type'] as String?) ?? 'individual',
+        companyName: user.userMetadata?['company_name'] as String?,
         isEmailVerified: user.emailConfirmedAt != null,
       );
       return Result.success(fallback);
@@ -430,6 +485,29 @@ class AuthRepository implements IAuthRepository {
       return Result.failure(
         AuthException('Failed to fetch user profile: $e', originalException: e),
       );
+    }
+  }
+
+  Future<void> _ensureCustomerRecordSafely({
+    String? fullName,
+    String? phone,
+    String customerType = 'individual',
+    String? companyName,
+  }) async {
+    try {
+      await _client.rpc(
+        'ensure_customer_record',
+        params: {
+          if (fullName != null && fullName.trim().isNotEmpty)
+            'p_full_name': fullName.trim(),
+          if (phone != null && phone.trim().isNotEmpty) 'p_phone': phone.trim(),
+          'p_customer_type': customerType,
+          if (companyName != null && companyName.trim().isNotEmpty)
+            'p_company_name': companyName.trim(),
+        },
+      );
+    } catch (_) {
+      // Safe guard: profile may not be customer or record already provisioned by trigger.
     }
   }
 }

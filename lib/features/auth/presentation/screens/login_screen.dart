@@ -82,13 +82,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     // Listen for auth state transitions
     ref.listen<AuthState>(authNotifierProvider, (previous, next) {
       if (next is AuthError) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(next.message),
-            backgroundColor: const Color(0xFFB2221C),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(next.message),
+              backgroundColor: const Color(0xFFB2221C),
+              behavior: SnackBarBehavior.floating,
+            ),
+          );
       } else if (next is AuthUnverifiedCustomer) {
         if (GoRouter.maybeOf(context) != null) {
           context.push('${RoutePaths.verifyOtp}?email=${Uri.encodeComponent(next.email)}');
@@ -202,7 +204,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 if (value == null || value.trim().isEmpty) {
                                   return 'Please enter your email';
                                 }
-                                if (!RegExp(r'^[\w\-\.]+@([\w-]+\.)+[\w-]{2,}$')
+                                if (!RegExp(r'^[\w\+\-\.]+@([\w-]+\.)+[\w-]{2,}$')
                                     .hasMatch(value.trim())) {
                                   return 'Please enter a valid email address';
                                 }

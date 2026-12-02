@@ -7,14 +7,47 @@ import 'package:pitmate/features/bookings/data/models/booking_model.dart';
 import 'package:pitmate/features/bookings/data/repositories/booking_repository.dart';
 
 class _FakeAdminBookingRepository extends BookingRepository {
-  _FakeAdminBookingRepository(this.store);
+  _FakeAdminBookingRepository(
+    this.store, {
+    this.customersWithVehicles = const [],
+  });
 
   final List<BookingModel> store;
+  final List<Map<String, dynamic>> customersWithVehicles;
+  Map<String, dynamic>? createdBookingPayload;
 
   @override
   Future<List<BookingModel>> fetchAdminBookings({BookingStatus? status}) async {
     if (status == null) return List.from(store);
     return store.where((b) => b.status == status).toList();
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> fetchCustomersWithVehicles() async =>
+      List<Map<String, dynamic>>.from(customersWithVehicles);
+
+  @override
+  Future<BookingModel> createBooking(Map<String, dynamic> data) async {
+    createdBookingPayload = data;
+    final created = BookingModel(
+      id: 'bk-new-1',
+      customerId: data['customer_id'] as String,
+      vehicleId: data['vehicle_id'] as String,
+      bookingDate: DateTime.parse(data['booking_date'] as String),
+      timeSlot: data['time_slot'] as String,
+      serviceType: data['service_type'] as String,
+      customerNotes: data['customer_notes'] as String?,
+      adminNotes: data['admin_notes'] as String?,
+      status: BookingStatus.fromString(data['status'] as String?),
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 1),
+      customerName: 'Alex Pratama',
+      vehiclePlate: 'B 9912 SPO',
+      vehicleMake: 'Honda',
+      vehicleModel: 'Civic Type R',
+    );
+    store.insert(0, created);
+    return created;
   }
 
   @override
@@ -217,6 +250,88 @@ void main() {
       expect(find.text('WORKSHOP VEHICLE INTAKE'), findsOneWidget);
       expect(find.byKey(const Key('intake-mode-registered')), findsOneWidget);
       expect(find.byKey(const Key('intake-mode-walk-in')), findsOneWidget);
+    });
+
+    testWidgets('Admin NEW BOOKING sheet creates booking for existing customer and auto-loads vehicles', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final bookings = buildSampleBookings();
+      final repo = _FakeAdminBookingRepository(
+        bookings,
+        customersWithVehicles: [
+          {
+            'id': 'cust-existing-1',
+            'full_name': 'Alex Pratama',
+            'phone_number': '+62 812-9988-7766',
+            'email': 'alex@pitmate.id',
+            'vehicles': [
+              {
+                'id': 'veh-existing-1',
+                'license_plate': 'B 9912 SPO',
+                'make': 'Honda',
+                'model': 'Civic Type R',
+              },
+            ],
+          },
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminBookingsScreen(
+              bookingRepository: repo,
+              initialBookings: bookings,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_admin_new_booking')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('SCHEDULE NEW BOOKING'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('admin-new-booking-customer-notes')),
+        'Scheduled 40k km fluid flush',
+      );
+      await tester.enterText(
+        find.byKey(const Key('admin-new-booking-admin-notes')),
+        'VIP morning bay',
+      );
+
+      final submitBtn =
+          find.byKey(const Key('submit-admin-new-booking-button'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(repo.createdBookingPayload?['customer_id'], 'cust-existing-1');
+      expect(repo.createdBookingPayload?['vehicle_id'], 'veh-existing-1');
+      expect(repo.createdBookingPayload?['status'], 'confirmed');
+      expect(
+        repo.createdBookingPayload?['customer_notes'],
+        'Scheduled 40k km fluid flush',
+      );
+    });
+
+    testWidgets('AdminBookingsScreen renders cleanly without overflow on 375px mobile', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(375, 812);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(buildScreen());
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('btn_admin_new_booking')), findsOneWidget);
     });
   });
 }

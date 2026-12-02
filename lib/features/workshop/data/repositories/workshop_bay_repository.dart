@@ -49,4 +49,30 @@ class WorkshopBayRepository {
 
     return WorkshopBayModel.fromJson(response as Map<String, dynamic>);
   }
+
+  /// Toggles a non-occupied bay between `available` and `maintenance`.
+  Future<WorkshopBayModel> setBayStatus({
+    required String bayId,
+    required BayStatus status,
+  }) async {
+    if (status == BayStatus.occupied) {
+      throw ArgumentError('Use assignBay to mark a bay as occupied.');
+    }
+
+    final response = await _supabase
+        .from('workshop_bays')
+        .update({
+          'status': status.toDbString(),
+          'current_service_order_id': null,
+          'updated_at': DateTime.now().toIso8601String(),
+        })
+        .eq('id', bayId)
+        .neq('status', 'occupied')
+        .select(
+          '*, service_orders(order_number, status, customers(full_name), vehicles(license_plate, model))',
+        )
+        .single();
+
+    return WorkshopBayModel.fromJson(response);
+  }
 }

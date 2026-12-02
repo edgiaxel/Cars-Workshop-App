@@ -379,4 +379,32 @@ void main() {
     expect(find.byType(ForgotPasswordScreen), findsOneWidget);
     expect(find.text('Forgot Password?'), findsOneWidget);
   });
+
+  testWidgets('renders login form cleanly at 375px width and accepts plus-alias email', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(
+      find.byKey(const Key('login_email_field')),
+      'driver+qa@pitmate.local',
+    );
+    await tester.enterText(
+      find.byKey(const Key('login_password_field')),
+      'Password123!',
+    );
+    await tester.tap(find.byKey(const Key('login_submit_button')));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Please enter a valid email address'), findsNothing);
+  });
 }
