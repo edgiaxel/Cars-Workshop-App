@@ -40,6 +40,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
   List<PartModel> _parts = [];
   String _selectedCategory = 'all';
   String _searchQuery = '';
+  int _loadRequestSeq = 0;
   final TextEditingController _searchController = TextEditingController();
 
   @override
@@ -69,6 +70,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
       return;
     }
 
+    final reqId = ++_loadRequestSeq;
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -78,14 +80,14 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
         categorySearch: _selectedCategory,
         query: _searchQuery,
       );
-      if (mounted) {
+      if (mounted && reqId == _loadRequestSeq) {
         setState(() {
           _parts = parts;
           _isLoading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && reqId == _loadRequestSeq) {
         setState(() {
           _errorMessage = e.toString().replaceAll('Exception: ', '');
           _isLoading = false;

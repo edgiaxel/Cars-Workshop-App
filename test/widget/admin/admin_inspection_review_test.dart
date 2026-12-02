@@ -291,7 +291,7 @@ void main() {
                 },
               ],
               initialMechanics: const [
-                {'id': 'mech-sergio', 'full_name': 'Sergio Perez', 'email': 'sergio@pitmate.id'},
+                {'id': 'mech-sergio', 'full_name': 'Sergio Perez', 'phone_number': '+62811111111'},
               ],
               onAssignAdditionalInspectionOverride: (orderId, mechId, notes) async {
                 capturedOrderId = orderId;

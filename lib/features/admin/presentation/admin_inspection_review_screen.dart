@@ -258,6 +258,17 @@ class _AdminInspectionReviewScreenState
     }
   }
 
+  Future<List<Map<String, dynamic>>> _fetchActiveMechanics(
+    SupabaseClient client,
+  ) async {
+    final mechRows = await client
+        .from('profiles')
+        .select('id, full_name, phone_number')
+        .eq('role', 'mechanic')
+        .order('full_name', ascending: true);
+    return List<Map<String, dynamic>>.from(mechRows as List);
+  }
+
   Future<void> _loadAdditionalContext(String orderId) async {
     final client = _tryGetClient();
     if (client == null) return;
@@ -277,12 +288,7 @@ class _AdminInspectionReviewScreenState
 
     if (widget.initialMechanics == null && _mechanics.isEmpty) {
       try {
-        final mechRows = await client
-            .from('profiles')
-            .select('id, full_name, email')
-            .eq('role', 'mechanic')
-            .order('full_name', ascending: true);
-        _mechanics = List<Map<String, dynamic>>.from(mechRows as List);
+        _mechanics = await _fetchActiveMechanics(client);
       } catch (_) {}
     }
 
@@ -395,14 +401,10 @@ class _AdminInspectionReviewScreenState
     final client = _tryGetClient();
     if (_mechanics.isEmpty && client != null && widget.initialMechanics == null) {
       try {
-        final mechRows = await client
-            .from('profiles')
-            .select('id, full_name, email')
-            .eq('role', 'mechanic')
-            .order('full_name', ascending: true);
+        final loadedMechanics = await _fetchActiveMechanics(client);
         if (mounted) {
           setState(() {
-            _mechanics = List<Map<String, dynamic>>.from(mechRows as List);
+            _mechanics = loadedMechanics;
           });
         }
       } catch (_) {}
@@ -1672,7 +1674,7 @@ class _AssignAdditionalInspectionDialogState
                 items: widget.mechanics.map((m) {
                   final id = m['id'] as String? ?? '';
                   final name = (m['full_name'] as String?) ??
-                      (m['email'] as String?) ??
+                      (m['phone_number'] as String?) ??
                       id;
                   return DropdownMenuItem<String>(
                     value: id,
