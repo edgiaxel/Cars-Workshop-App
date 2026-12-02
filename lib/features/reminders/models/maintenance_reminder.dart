@@ -124,3 +124,105 @@ class MaintenanceReminder {
     );
   }
 }
+
+/// Vehicle option used when creating manual maintenance reminders.
+class ReminderVehicleOption {
+  const ReminderVehicleOption({
+    required this.id,
+    required this.make,
+    required this.model,
+    required this.licensePlate,
+    this.mileageKm = 0,
+  });
+
+  final String id;
+  final String make;
+  final String model;
+  final String licensePlate;
+  final int mileageKm;
+
+  String get displayLabel => '$make $model ($licensePlate) - $mileageKm km';
+
+  factory ReminderVehicleOption.fromJson(Map<String, dynamic> json) {
+    return ReminderVehicleOption(
+      id: json['id'] as String? ?? '',
+      make: json['make'] as String? ?? 'Vehicle',
+      model: json['model'] as String? ?? '',
+      licensePlate: json['license_plate'] as String? ?? '-',
+      mileageKm: (json['mileage'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// Customer with registered vehicles for Admin manual reminder dialog.
+class ReminderCustomerOption {
+  const ReminderCustomerOption({
+    required this.id,
+    required this.fullName,
+    this.phoneNumber,
+    this.vehicles = const [],
+  });
+
+  final String id;
+  final String fullName;
+  final String? phoneNumber;
+  final List<ReminderVehicleOption> vehicles;
+
+  String get displayLabel =>
+      phoneNumber != null && phoneNumber!.isNotEmpty
+          ? '$fullName ($phoneNumber)'
+          : fullName;
+
+  factory ReminderCustomerOption.fromJson(Map<String, dynamic> json) {
+    final rawVehicles = json['vehicles'] as List<dynamic>? ?? [];
+    final vehicles = rawVehicles
+        .whereType<Map>()
+        .map((v) => ReminderVehicleOption.fromJson(Map<String, dynamic>.from(v)))
+        .toList();
+
+    return ReminderCustomerOption(
+      id: json['id'] as String? ?? '',
+      fullName: json['full_name'] as String? ?? 'Customer',
+      phoneNumber: json['phone_number'] as String?,
+      vehicles: vehicles,
+    );
+  }
+}
+
+/// Completed or closed service order option for reminder generation.
+class ReminderOrderOption {
+  const ReminderOrderOption({
+    required this.id,
+    required this.orderNumber,
+    required this.status,
+    required this.customerName,
+    required this.vehicleLabel,
+    required this.licensePlate,
+  });
+
+  final String id;
+  final String orderNumber;
+  final String status;
+  final String customerName;
+  final String vehicleLabel;
+  final String licensePlate;
+
+  String get displayLabel =>
+      '$orderNumber ($licensePlate) - $vehicleLabel [$customerName]';
+
+  factory ReminderOrderOption.fromJson(Map<String, dynamic> json) {
+    final customer = json['customers'] as Map<String, dynamic>?;
+    final vehicle = json['vehicles'] as Map<String, dynamic>?;
+    final make = vehicle?['make'] as String? ?? 'Vehicle';
+    final model = vehicle?['model'] as String? ?? '';
+
+    return ReminderOrderOption(
+      id: json['id'] as String? ?? '',
+      orderNumber: json['order_number'] as String? ?? '-',
+      status: json['status'] as String? ?? 'completed',
+      customerName: customer?['full_name'] as String? ?? 'Customer',
+      vehicleLabel: '$make $model'.trim(),
+      licensePlate: vehicle?['license_plate'] as String? ?? '-',
+    );
+  }
+}

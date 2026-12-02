@@ -13,6 +13,20 @@ void main() {
         'bay_occupancy_rate': 20.0,
         'settled_revenue_cents': 150000,
         'outstanding_receivables_cents': 25000,
+        'completed_orders': [
+          {
+            'id': 'so-daily-1',
+            'order_number': 'SO-20261124-0001',
+            'status': 'closed',
+            'license_plate': 'B 1234 PIT',
+            'vehicle_label': 'Honda Civic',
+            'customer_name': 'Axel Zeed',
+            'invoice_number': 'INV-20261124-0001',
+            'total_amount_cents': 150000,
+            'amount_paid_cents': 150000,
+            'updated_at': '2026-11-24T12:00:00.000Z',
+          }
+        ],
       };
 
       final metrics = WorkshopDailyMetrics.fromJson(json);
@@ -26,10 +40,14 @@ void main() {
       expect(metrics.settledRevenue, 1500.0);
       expect(metrics.outstandingReceivablesCents, 25000);
       expect(metrics.outstandingReceivables, 250.0);
+      expect(metrics.completedOrders.length, 1);
+      expect(metrics.completedOrders.first.orderNumber, 'SO-20261124-0001');
+      expect(metrics.completedOrders.first.isClosed, isTrue);
 
       final encoded = metrics.toJson();
       expect(encoded['active_orders_count'], 5);
       expect(encoded['settled_revenue_cents'], 150000);
+      expect((encoded['completed_orders'] as List).length, 1);
     });
   });
 
@@ -59,6 +77,20 @@ void main() {
             'total_incentive_cents': 80000,
           }
         ],
+        'completed_orders': [
+          {
+            'id': 'so-monthly-1',
+            'order_number': 'SO-20261124-0002',
+            'status': 'completed',
+            'license_plate': 'B 9999 PIT',
+            'vehicle_label': 'Toyota GR Yaris',
+            'customer_name': 'Lewis Hamilton',
+            'invoice_number': null,
+            'total_amount_cents': 0,
+            'amount_paid_cents': 0,
+            'updated_at': '2026-11-24T15:00:00.000Z',
+          }
+        ],
       };
 
       final metrics = WorkshopMonthlyMetrics.fromJson(json);
@@ -79,6 +111,10 @@ void main() {
       expect(metrics.mechanicWorkload.length, 1);
       expect(metrics.mechanicWorkload.first.fullName, 'Toto Wolf');
       expect(metrics.mechanicWorkload.first.totalIncentive, 800.0);
+
+      expect(metrics.completedOrders.length, 1);
+      expect(metrics.completedOrders.first.hasInvoice, isFalse);
+      expect(metrics.completedOrders.first.vehicleLabel, 'Toyota GR Yaris');
     });
   });
 }

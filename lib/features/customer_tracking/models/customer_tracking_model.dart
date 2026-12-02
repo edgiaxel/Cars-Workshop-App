@@ -164,3 +164,123 @@ class CustomerTrackingSummary {
     );
   }
 }
+
+/// Summary of a customer's service order (active, completed, or closed) for multi-order tracking and history.
+class CustomerServiceOrderHistoryItem {
+  const CustomerServiceOrderHistoryItem({
+    required this.id,
+    required this.orderNumber,
+    required this.status,
+    required this.odometer,
+    this.customerComplaint,
+    this.assignedBay,
+    required this.createdAt,
+    required this.updatedAt,
+    this.vehicleMake,
+    this.vehicleModel,
+    this.vehicleYear,
+    this.licensePlate,
+    this.invoiceId,
+    this.invoiceNumber,
+    this.invoiceStatus,
+    this.totalAmountCents = 0,
+    this.amountPaidCents = 0,
+    this.outstandingBalanceCents = 0,
+  });
+
+  final String id;
+  final String orderNumber;
+  final String status;
+  final int odometer;
+  final String? customerComplaint;
+  final String? assignedBay;
+  final DateTime createdAt;
+  final DateTime updatedAt;
+  final String? vehicleMake;
+  final String? vehicleModel;
+  final int? vehicleYear;
+  final String? licensePlate;
+  final String? invoiceId;
+  final String? invoiceNumber;
+  final String? invoiceStatus;
+  final int totalAmountCents;
+  final int amountPaidCents;
+  final int outstandingBalanceCents;
+
+  bool get isCompletedOrClosed => status == 'completed' || status == 'closed';
+  bool get isClosed => status == 'closed';
+  bool get isActive => status != 'closed' && status != 'cancelled';
+  bool get hasInvoice => invoiceId != null && invoiceId!.isNotEmpty;
+  bool get isPaid => hasInvoice && outstandingBalanceCents <= 0;
+
+  String get vehicleLabel {
+    final make = vehicleMake ?? 'Vehicle';
+    final model = vehicleModel ?? '';
+    return '$make $model'.trim();
+  }
+
+  String get statusLabel => status.replaceAll('_', ' ').toUpperCase();
+
+  factory CustomerServiceOrderHistoryItem.fromJson(Map<String, dynamic> json) {
+    final vehicle = json['vehicles'] as Map<String, dynamic>?;
+
+    Map<String, dynamic>? activeInvoice;
+    final rawInvoices = json['invoices'];
+    if (rawInvoices is List && rawInvoices.isNotEmpty) {
+      final nonCancelled = rawInvoices
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((inv) =>
+              (inv['status'] as String?)?.toLowerCase().trim() != 'cancelled')
+          .toList();
+      nonCancelled.sort((a, b) {
+        final aDt = DateTime.tryParse(a['created_at']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final bDt = DateTime.tryParse(b['created_at']?.toString() ?? '') ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        return bDt.compareTo(aDt);
+      });
+      if (nonCancelled.isNotEmpty) {
+        activeInvoice = nonCancelled.first;
+      }
+    } else if (rawInvoices is Map) {
+      final invMap = Map<String, dynamic>.from(rawInvoices);
+      if ((invMap['status'] as String?)?.toLowerCase().trim() != 'cancelled') {
+        activeInvoice = invMap;
+      }
+    }
+
+    final totalCents =
+        (activeInvoice?['total_amount_cents'] as num?)?.toInt() ?? 0;
+    final paidCents =
+        (activeInvoice?['amount_paid_cents'] as num?)?.toInt() ?? 0;
+    final outstandingCents =
+        (activeInvoice?['outstanding_balance_cents'] as num?)?.toInt() ??
+            (totalCents > paidCents ? totalCents - paidCents : 0);
+
+    return CustomerServiceOrderHistoryItem(
+      id: json['id'] as String? ?? '',
+      orderNumber: json['order_number'] as String? ?? '-',
+      status: json['status'] as String? ?? 'inspection_pending',
+      odometer: (json['odometer'] as num?)?.toInt() ?? 0,
+      customerComplaint: json['customer_complaint'] as String?,
+      assignedBay: json['assigned_bay'] as String?,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
+          : DateTime.now(),
+      updatedAt: json['updated_at'] != null
+          ? DateTime.tryParse(json['updated_at'].toString()) ?? DateTime.now()
+          : DateTime.now(),
+      vehicleMake: vehicle?['make'] as String?,
+      vehicleModel: vehicle?['model'] as String?,
+      vehicleYear: (vehicle?['year'] as num?)?.toInt(),
+      licensePlate: vehicle?['license_plate'] as String?,
+      invoiceId: activeInvoice?['id'] as String?,
+      invoiceNumber: activeInvoice?['invoice_number'] as String?,
+      invoiceStatus: activeInvoice?['status'] as String?,
+      totalAmountCents: totalCents,
+      amountPaidCents: paidCents,
+      outstandingBalanceCents: outstandingCents,
+    );
+  }
+}

@@ -335,5 +335,43 @@ void main() {
       expect(repo.returnToRepairCalled, isTrue);
       expect(repo.lastCorrectionNotes, 'Left headlight indicator wiring loose. Fix connection.');
     });
+
+    testWidgets('PASS ALL 5 CHECKS marks all items passed and renders NotificationBellButton + SnackBar action on pass', (tester) async {
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final repo = FakeQcRepository(
+        pendingOrders: [testOrder],
+        inspection: testInspection,
+      );
+
+      await tester.pumpWidget(buildScreen(repo));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('notification_bell_button')), findsOneWidget);
+      expect(find.text('CHECKLIST COMPLETION: 3 OF 5 VERIFIED'), findsOneWidget);
+
+      final passAllBtn = find.byKey(const Key('btn_qc_pass_all'));
+      expect(passAllBtn, findsOneWidget);
+      await tester.ensureVisible(passAllBtn);
+      await tester.tap(passAllBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('CHECKLIST COMPLETION: 5 OF 5 VERIFIED'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+
+      final passButton = find.byKey(const Key('qc_pass_button'));
+      await tester.ensureVisible(passButton);
+      await tester.tap(passButton);
+      await tester.pumpAndSettle();
+
+      expect(repo.recordQcResultCalled, isTrue);
+      expect(repo.lastRecordedStatus, QcStatus.passed);
+      expect(find.text('GO TO INVOICES'), findsOneWidget);
+    });
   });
 }

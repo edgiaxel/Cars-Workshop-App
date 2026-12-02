@@ -256,5 +256,19 @@ void main() {
       expect(find.byKey(const Key('card_rejection_banner')), findsOneWidget);
       expect(find.text('WORK ESTIMATE DECLINED'), findsOneWidget);
     });
+
+    testWidgets('renders cleanly at 375px mobile width without overflow', (tester) async {
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildCustomerApprovalScreen());
+      await tester.pumpAndSettle();
+
+      expect(find.text('ESTIMATE FOR SERVICE'), findsOneWidget);
+      expect(find.byKey(const Key('btn_customer_approve_work')), findsOneWidget);
+      expect(find.byKey(const Key('btn_customer_reject_work')), findsOneWidget);
+    });
   });
 }

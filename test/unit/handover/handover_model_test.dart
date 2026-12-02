@@ -232,8 +232,70 @@ void main() {
       };
 
       final candidate = HandoverOrderCandidate.fromJson(json);
+      expect(candidate.hasInvoice, isTrue);
       expect(candidate.isPaid, isFalse);
       expect(candidate.outstandingBalanceCents, equals(150000000));
+    });
+
+    test('fromJson ignores cancelled invoices and tracks hasInvoice vs isPaid accurately', () {
+      final onlyCancelled = HandoverOrderCandidate.fromJson({
+        'id': 'so-no-inv',
+        'order_number': 'SO-20261201-001',
+        'status': 'completed',
+        'customer_id': 'cust-102',
+        'vehicle_id': 'veh-202',
+        'odometer': 8000,
+        'created_at': '2026-12-01T08:00:00.000Z',
+        'updated_at': '2026-12-01T10:00:00.000Z',
+        'invoices': [
+          {
+            'id': 'inv-cancelled',
+            'invoice_number': 'INV-CANCELLED',
+            'status': 'cancelled',
+            'total_amount_cents': 10000000,
+            'amount_paid_cents': 0,
+            'outstanding_balance_cents': 10000000,
+          },
+        ],
+      });
+
+      expect(onlyCancelled.hasInvoice, isFalse);
+      expect(onlyCancelled.isPaid, isFalse);
+      expect(onlyCancelled.invoiceId, isNull);
+
+      final cancelledThenActive = HandoverOrderCandidate.fromJson({
+        'id': 'so-active-inv',
+        'order_number': 'SO-20261201-002',
+        'status': 'completed',
+        'customer_id': 'cust-102',
+        'vehicle_id': 'veh-202',
+        'odometer': 8000,
+        'created_at': '2026-12-01T08:00:00.000Z',
+        'updated_at': '2026-12-01T10:00:00.000Z',
+        'invoices': [
+          {
+            'id': 'inv-cancelled',
+            'invoice_number': 'INV-CANCELLED',
+            'status': 'cancelled',
+            'total_amount_cents': 10000000,
+            'amount_paid_cents': 0,
+            'outstanding_balance_cents': 10000000,
+          },
+          {
+            'id': 'inv-paid',
+            'invoice_number': 'INV-PAID-002',
+            'status': 'paid',
+            'total_amount_cents': 12000000,
+            'amount_paid_cents': 12000000,
+            'outstanding_balance_cents': 0,
+          },
+        ],
+      });
+
+      expect(cancelledThenActive.hasInvoice, isTrue);
+      expect(cancelledThenActive.invoiceId, equals('inv-paid'));
+      expect(cancelledThenActive.invoiceNumber, equals('INV-PAID-002'));
+      expect(cancelledThenActive.isPaid, isTrue);
     });
   });
 }

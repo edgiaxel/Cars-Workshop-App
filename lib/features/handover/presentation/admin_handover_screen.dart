@@ -8,6 +8,7 @@ import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/core/utils/currency_formatter.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
@@ -52,9 +53,13 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
   // Checklist state for selected order
   HandoverChecklist _checklist = const HandoverChecklist();
   bool _customerConfirmed = true;
+  bool _allowUnpaidOverride = false;
   final TextEditingController _overrideReasonController =
       TextEditingController();
   final TextEditingController _notesController = TextEditingController();
+
+  static const String _defaultTempoReason =
+      'Tempo - Deferred payment authorized by Admin';
 
   @override
   void initState() {
@@ -117,8 +122,9 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
       if (order.handover != null) {
         _checklist = order.handover!.checklist;
         _customerConfirmed = order.handover!.customerConfirmed;
-        _overrideReasonController.text =
-            order.handover!.paymentOverrideReason ?? '';
+        final existingReason = order.handover!.paymentOverrideReason ?? '';
+        _overrideReasonController.text = existingReason;
+        _allowUnpaidOverride = existingReason.trim().isNotEmpty;
         _notesController.text = order.handover!.notes ?? '';
       } else {
         _checklist = const HandoverChecklist(
@@ -128,6 +134,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
           keysReturned: true,
         );
         _customerConfirmed = true;
+        _allowUnpaidOverride = false;
         _overrideReasonController.clear();
         _notesController.clear();
       }
@@ -142,15 +149,17 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
 
   bool get _isOverrideRequired {
     if (_selectedOrder == null) return false;
-    return _selectedOrder!.outstandingBalanceCents > 0;
+    return _selectedOrder!.hasInvoice && !_selectedOrder!.isPaid;
   }
 
   bool get _isHandoverValid {
     if (_selectedOrder == null) return false;
     if (_selectedOrder!.isHandedOver) return false;
     if (!_checklist.isComplete) return false;
+    if (!_selectedOrder!.hasInvoice) return false;
     if (_isOverrideRequired &&
-        _overrideReasonController.text.trim().isEmpty) {
+        (_overrideReasonController.text.trim().isEmpty ||
+            !_allowUnpaidOverride)) {
       return false;
     }
     return true;
@@ -189,15 +198,20 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
     });
 
     if (result.isSuccess) {
+      ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Vehicle ${order.vehiclePlate} handed over successfully. Service Order ${order.orderNumber} is closed.',
+            'Vehicle ${order.vehiclePlate} handed over successfully. Order ${order.orderNumber} closed, workshop bay released, and maintenance reminders generated.',
           ),
           backgroundColor: AppColors.success,
+          duration: const Duration(seconds: 5),
         ),
       );
-      _deselectOrder();
+      setState(() {
+        _selectedOrder = null;
+        _activeTab = 1;
+      });
       await _loadHandoverData();
     } else {
       final err = result.exceptionOrNull?.message ?? 'Failed to record handover';
@@ -243,6 +257,14 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
       currentIndex: 10,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice: telemetryNotice,
+      actions: [
+        const NotificationBellButton(),
+        IconButton(
+          icon: const Icon(Icons.refresh, size: 20),
+          tooltip: 'Refresh Queue',
+          onPressed: _loadHandoverData,
+        ),
+      ],
       onNavIndexChanged: (index) {
         RoleNavigation.navigate(
           context,
@@ -369,22 +391,25 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
         children: [
           Icon(icon, color: color, size: 20),
           const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: AppTypography.labelSmall(
-                  color: AppColors.textSecondaryDark,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: AppTypography.labelSmall(
+                    color: AppColors.textSecondaryDark,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              Text(
-                value,
-                style: AppTypography.headlineSmall(
-                  color: color,
+                Text(
+                  value,
+                  style: AppTypography.headlineSmall(
+                    color: color,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ],
       ),
@@ -448,6 +473,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                     label: Text(
                       'Ready for Handover (${_pendingOrders.length})',
                       style: AppTypography.labelSmall(),
+                      overflow: TextOverflow.ellipsis,
                     ),
                     icon: const Icon(Icons.directions_car, size: 16),
                   ),
@@ -456,6 +482,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                     label: Text(
                       'Handover History (${_historyOrders.length})',
                       style: AppTypography.labelSmall(),
+                      overflow: TextOverflow.ellipsis,
                     ),
                     icon: const Icon(Icons.history, size: 16),
                   ),
@@ -550,12 +577,15 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
       HandoverOrderCandidate order, bool isDark, Color textColor) {
     final isPending = !order.isHandedOver;
     final isPaid = order.isPaid;
+    final accentColor = isPending
+        ? (isPaid
+            ? AppColors.success
+            : (order.hasInvoice ? AppColors.warning : AppColors.danger))
+        : AppColors.info;
 
     return PitCard(
       onTap: () => _selectOrder(order),
-      accentBorderLeft: isPending
-          ? (isPaid ? AppColors.success : AppColors.warning)
-          : AppColors.info,
+      accentBorderLeft: accentColor,
       padding: AppSpacing.p16,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -566,17 +596,12 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: (isPending
-                          ? (isPaid ? AppColors.success : AppColors.warning)
-                          : AppColors.info)
-                      .withValues(alpha: 0.12),
+                  color: accentColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Icon(
                   Icons.directions_car_outlined,
-                  color: isPending
-                      ? (isPaid ? AppColors.success : AppColors.warning)
-                      : AppColors.info,
+                  color: accentColor,
                   size: 24,
                 ),
               ),
@@ -585,7 +610,10 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
                           order.orderNumber,
@@ -594,7 +622,6 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                             color: textColor,
                           ),
                         ),
-                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 6, vertical: 2),
@@ -610,7 +637,6 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         StatusBadge(
                           label: order.status.toUpperCase(),
                           type: isPending
@@ -619,7 +645,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 6),
                     Text(
                       order.vehicleDescription,
                       style: AppTypography.bodyMedium(
@@ -634,39 +660,41 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                         color: AppColors.textSecondaryDark,
                       ),
                     ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (order.hasInvoice) ...[
+                          if (isPaid)
+                            StatusBadge.success('PAID IN FULL')
+                          else
+                            StatusBadge.warning(
+                              'UNPAID: ${CurrencyFormatter.formatIdr(order.outstandingBalanceCents)}',
+                            ),
+                        ] else ...[
+                          StatusBadge.danger('NO INVOICE'),
+                        ],
+                        Text(
+                          'Odo: ${order.odometer} km',
+                          style: AppTypography.labelSmall(
+                            color: AppColors.textSecondaryDark,
+                          ),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  if (order.hasInvoice) ...[
-                    if (isPaid)
-                      StatusBadge.success('PAID IN FULL')
-                    else
-                      StatusBadge.warning(
-                        'UNPAID: ${CurrencyFormatter.formatIdr(order.outstandingBalanceCents)}',
-                      ),
-                  ] else ...[
-                    const StatusBadge(
-                      label: 'NO INVOICE',
-                      type: StatusBadgeType.neutral,
-                    ),
-                  ],
-                  const SizedBox(height: 6),
-                  Text(
-                    'Odo: ${order.odometer} km',
-                    style: AppTypography.labelSmall(
-                      color: AppColors.textSecondaryDark,
-                    ),
-                  ),
-                ],
               ),
             ],
           ),
           const Divider(height: 20),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
               Text(
                 'Created: ${order.createdAt.toLocal().toString().substring(0, 16)}',
@@ -682,15 +710,16 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                 ),
                 label: Text(
                   isPending ? 'Process Handover' : 'View Handover',
-                  style: AppTypography.labelSmall(),
+                  style: AppTypography.labelSmall(color: Colors.white),
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: isPending
                       ? AppColors.accentRed
-                      : AppColors.surfaceElevatedDark,
+                      : AppColors.graphiteSecondary,
                   foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 44),
                   padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 ),
               ),
             ],
@@ -703,27 +732,30 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
   Widget _buildHandoverForm(bool isDark, Color textColor) {
     final order = _selectedOrder!;
     final isAlreadyDelivered = order.isHandedOver;
+    final hasInvoice = order.hasInvoice;
     final isPaid = order.isPaid;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             OutlinedButton.icon(
               onPressed: _deselectOrder,
               icon: const Icon(Icons.arrow_back, size: 16),
               label: const Text('Back to Queue'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 44),
+              ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                'Handover: ${order.orderNumber} • ${order.vehiclePlate}',
-                style: AppTypography.bodyLarge(
-                  fontWeight: FontWeight.bold,
-                  color: textColor,
-                ),
-                overflow: TextOverflow.ellipsis,
+            Text(
+              'Handover: ${order.orderNumber} • ${order.vehiclePlate}',
+              style: AppTypography.bodyLarge(
+                fontWeight: FontWeight.bold,
+                color: textColor,
               ),
             ),
             if (isAlreadyDelivered)
@@ -748,42 +780,54 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final leftCol = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildInfoRow('Plate', order.vehiclePlate, textColor),
+                      _buildInfoRow('Vehicle',
+                          '${order.vehicleMake} ${order.vehicleModel}', textColor),
+                      if (order.vehicleYear != null)
+                        _buildInfoRow(
+                            'Year', '${order.vehicleYear}', textColor),
+                      _buildInfoRow(
+                          'Odometer', '${order.odometer} km', textColor),
+                    ],
+                  );
+                  final rightCol = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildInfoRow(
+                          'Customer', order.customerName, textColor),
+                      _buildInfoRow('Phone',
+                          order.customerPhone ?? 'N/A', textColor),
+                      _buildInfoRow(
+                          'Status', order.status.toUpperCase(), textColor),
+                      if (order.customerComplaint != null)
+                        _buildInfoRow('Complaint',
+                            order.customerComplaint!, textColor),
+                    ],
+                  );
+                  if (constraints.maxWidth < 520) {
+                    return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        _buildInfoRow('Plate', order.vehiclePlate, textColor),
-                        _buildInfoRow('Vehicle',
-                            '${order.vehicleMake} ${order.vehicleModel}', textColor),
-                        if (order.vehicleYear != null)
-                          _buildInfoRow(
-                              'Year', '${order.vehicleYear}', textColor),
-                        _buildInfoRow(
-                            'Odometer', '${order.odometer} km', textColor),
+                        leftCol,
+                        const SizedBox(height: 8),
+                        rightCol,
                       ],
-                    ),
-                  ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildInfoRow(
-                            'Customer', order.customerName, textColor),
-                        _buildInfoRow('Phone',
-                            order.customerPhone ?? 'N/A', textColor),
-                        _buildInfoRow(
-                            'Status', order.status.toUpperCase(), textColor),
-                        if (order.customerComplaint != null)
-                          _buildInfoRow('Complaint',
-                              order.customerComplaint!, textColor),
-                      ],
-                    ),
-                  ),
-                ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: leftCol),
+                      const SizedBox(width: 16),
+                      Expanded(child: rightCol),
+                    ],
+                  );
+                },
               ),
             ],
           ),
@@ -792,24 +836,29 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
 
         // 2. Financial & Payment Verification Card
         PitCard(
-          accentBorderLeft: isPaid ? AppColors.success : AppColors.warning,
+          accentBorderLeft: !hasInvoice
+              ? AppColors.danger
+              : (isPaid ? AppColors.success : AppColors.warning),
           padding: AppSpacing.p16,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Expanded(
-                    child: Text(
-                      'Financial & Payment Verification',
-                      style: AppTypography.labelLarge(
-                        fontWeight: FontWeight.bold,
-                        color: textColor,
-                      ),
+                  Text(
+                    'Financial & Payment Verification',
+                    style: AppTypography.labelLarge(
+                      fontWeight: FontWeight.bold,
+                      color: textColor,
                     ),
                   ),
-                  if (isPaid)
+                  if (!hasInvoice)
+                    StatusBadge.danger('NO INVOICE')
+                  else if (isPaid)
                     StatusBadge.success('PAYMENT SETTLED')
                   else
                     StatusBadge.warning('OUTSTANDING BALANCE'),
@@ -817,6 +866,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
               ),
               const SizedBox(height: 12),
               Container(
+                width: double.infinity,
                 padding: AppSpacing.p12,
                 decoration: BoxDecoration(
                   color: isDark
@@ -824,8 +874,10 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                       : AppColors.surfaceElevatedLight,
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceAround,
+                  spacing: 16,
+                  runSpacing: 12,
                   children: [
                     _buildFinanceCol(
                       'Total Invoiced',
@@ -841,15 +893,79 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                       'Outstanding Balance',
                       CurrencyFormatter.formatIdr(
                           order.outstandingBalanceCents),
-                      isPaid ? AppColors.success : AppColors.danger,
+                      !hasInvoice
+                          ? AppColors.danger
+                          : (isPaid ? AppColors.success : AppColors.danger),
                     ),
                   ],
                 ),
               ),
               const SizedBox(height: 14),
 
-              if (!isPaid) ...[
+              if (!hasInvoice) ...[
                 Container(
+                  key: const Key('banner_no_invoice_issued'),
+                  padding: AppSpacing.p12,
+                  decoration: BoxDecoration(
+                    color: AppColors.danger.withValues(alpha: 0.12),
+                    border: Border.all(
+                      color: AppColors.danger.withValues(alpha: 0.4),
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.receipt_long_outlined,
+                            color: AppColors.danger,
+                            size: 22,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'NO INVOICE ISSUED YET',
+                                  style: AppTypography.labelMedium(
+                                    fontWeight: FontWeight.bold,
+                                    color: AppColors.danger,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Generate and issue an invoice for ${order.orderNumber} before completing vehicle handover.',
+                                  style: AppTypography.bodySmall(
+                                    color: textColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      ElevatedButton.icon(
+                        key: const Key('btn_handover_go_to_invoices'),
+                        onPressed: () => context.go(RoutePaths.adminInvoices),
+                        icon: const Icon(Icons.receipt_long, size: 18),
+                        label: const Text('GO TO INVOICES'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.accentRed,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(0, 44),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (!isPaid) ...[
+                Container(
+                  key: const Key('banner_unpaid_balance'),
                   padding: AppSpacing.p12,
                   decoration: BoxDecoration(
                     color: AppColors.warning.withValues(alpha: 0.12),
@@ -858,42 +974,101 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                     ),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Row(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
-                        Icons.warning_amber_rounded,
-                        color: AppColors.warning,
-                        size: 22,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.warning_amber_rounded,
+                            color: AppColors.warning,
+                            size: 22,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Payment Incomplete: Authorized Override Required',
+                                  style: AppTypography.labelMedium(
+                                    fontWeight: FontWeight.bold,
+                                    color: AppColors.warning,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'This vehicle has an unpaid balance of ${CurrencyFormatter.formatIdr(order.outstandingBalanceCents)} (${order.invoiceNumber ?? 'Active Invoice'}). '
+                                  'Settle payment in Invoices & Billing or enable Tempo release with an authorized reason below.',
+                                  style: AppTypography.bodySmall(
+                                    color: textColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Payment Incomplete: Authorized Override Required',
-                              style: AppTypography.labelMedium(
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.warning,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'This vehicle has an unpaid balance of ${CurrencyFormatter.formatIdr(order.outstandingBalanceCents)}. '
-                              'Handover cannot proceed without entering an authorized override reason (e.g., Fleet Net-30 agreement, invoice deferred by management).',
-                              style: AppTypography.bodySmall(
-                                color: textColor,
-                              ),
-                            ),
-                          ],
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        key: const Key('btn_handover_go_to_invoices'),
+                        onPressed: () => context.go(RoutePaths.adminInvoices),
+                        icon: const Icon(Icons.receipt_long, size: 18),
+                        label: const Text('GO TO INVOICES'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.warning,
+                          side: const BorderSide(color: AppColors.warning),
+                          minimumSize: const Size(0, 44),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                Material(
+                  color: Colors.transparent,
+                  child: CheckboxListTile(
+                    key: const Key('chk_handover_unpaid_override'),
+                    value: _allowUnpaidOverride,
+                    contentPadding: EdgeInsets.zero,
+                    activeColor: AppColors.warning,
+                    title: Text(
+                      'Release with unpaid balance (Tempo)',
+                      style: AppTypography.bodyMedium(
+                        fontWeight: FontWeight.w600,
+                        color: textColor,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'Allow handover release while invoice balance remains open.',
+                      style: AppTypography.bodySmall(
+                        color: AppColors.textSecondaryDark,
+                      ),
+                    ),
+                    onChanged: isAlreadyDelivered
+                        ? null
+                        : (checked) {
+                            setState(() {
+                              _allowUnpaidOverride = checked ?? false;
+                              if (_allowUnpaidOverride &&
+                                  _overrideReasonController.text
+                                      .trim()
+                                      .isEmpty) {
+                                _overrideReasonController.text =
+                                    _defaultTempoReason;
+                              } else if (!_allowUnpaidOverride &&
+                                  _overrideReasonController.text.trim() ==
+                                      _defaultTempoReason) {
+                                _overrideReasonController.clear();
+                              }
+                            });
+                          },
+                  ),
+                ),
+                const SizedBox(height: 8),
                 TextFormField(
+                  key: const Key('input_handover_override_reason'),
                   controller: _overrideReasonController,
                   enabled: !isAlreadyDelivered,
                   decoration: InputDecoration(
@@ -908,7 +1083,9 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                         : null,
                   ),
                   onChanged: (val) {
-                    setState(() {});
+                    setState(() {
+                      _allowUnpaidOverride = val.trim().isNotEmpty;
+                    });
                   },
                 ),
               ] else ...[
@@ -920,11 +1097,13 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'Invoice is fully settled. No payment override required.',
-                      style: AppTypography.bodySmall(
-                        color: AppColors.success,
-                        fontWeight: FontWeight.w500,
+                    Expanded(
+                      child: Text(
+                        'Invoice is fully settled. No payment override required.',
+                        style: AppTypography.bodySmall(
+                          color: AppColors.success,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
                   ],
@@ -1123,6 +1302,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
 
         if (!isAlreadyDelivered) ...[
           ElevatedButton.icon(
+            key: const Key('btn_complete_handover'),
             onPressed:
                 _isHandoverValid && !_isSubmitting ? _submitHandover : null,
             icon: _isSubmitting
@@ -1138,32 +1318,41 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
             label: Text(
               _isSubmitting
                   ? 'Recording Handover & Closing Order...'
-                  : 'Complete Handover & Close Service Order',
-              style: AppTypography.bodyLarge(
+                  : 'COMPLETE HANDOVER & FINISH SERVICE',
+              style: AppTypography.labelLarge(
                 color: Colors.white,
-                fontWeight: FontWeight.bold,
+                fontWeight: FontWeight.w800,
               ),
+              textAlign: TextAlign.center,
             ),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.accentRed,
               foregroundColor: Colors.white,
               disabledBackgroundColor: AppColors.graphiteSecondary,
-              padding: const EdgeInsets.symmetric(vertical: 16),
+              disabledForegroundColor: Colors.white70,
+              minimumSize: const Size.fromHeight(50),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             ),
           ),
           if (!_isHandoverValid) ...[
             const SizedBox(height: 8),
             Center(
               child: Text(
-                !_checklist.isComplete
-                    ? 'All 4 pre-delivery checklist items must be checked.'
-                    : (_isOverrideRequired &&
-                            _overrideReasonController.text.trim().isEmpty)
-                        ? 'Authorized override reason required due to unpaid balance.'
-                        : '',
+                !hasInvoice
+                    ? 'Issue an invoice before completing vehicle handover.'
+                    : !_checklist.isComplete
+                        ? 'All 4 pre-delivery checklist items must be checked.'
+                        : (_isOverrideRequired &&
+                                (_overrideReasonController.text
+                                        .trim()
+                                        .isEmpty ||
+                                    !_allowUnpaidOverride))
+                            ? 'Authorized override reason required due to unpaid balance.'
+                            : '',
                 style: AppTypography.labelSmall(
-                  color: AppColors.warning,
+                  color: !hasInvoice ? AppColors.danger : AppColors.warning,
                 ),
+                textAlign: TextAlign.center,
               ),
             ),
           ],

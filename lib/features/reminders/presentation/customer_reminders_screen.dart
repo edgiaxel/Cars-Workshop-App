@@ -110,7 +110,8 @@ class _CustomerRemindersScreenState extends ConsumerState<CustomerRemindersScree
   }
 
   String _formatIntervalText(MaintenanceReminder item) {
-    if (item.reminderType == 'mileage_odometer') {
+    if (item.reminderType == 'mileage_odometer' ||
+        (item.dueOdometerKm != null && item.dueDate == null)) {
       final dueKm = item.dueOdometerKm ?? 10000;
       final currentKm = item.currentMileageKm ?? 0;
       final diff = dueKm - currentKm;
@@ -300,29 +301,37 @@ class _CustomerRemindersScreenState extends ConsumerState<CustomerRemindersScree
                                   ),
                                 ],
                                 const SizedBox(height: 16),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    OutlinedButton(
-                                      onPressed: () => _handleDismiss(item.id),
-                                      style: OutlinedButton.styleFrom(
-                                        foregroundColor: subtextColor,
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Wrap(
+                                    alignment: WrapAlignment.end,
+                                    spacing: 10,
+                                    runSpacing: 8,
+                                    children: [
+                                      OutlinedButton(
+                                        key: Key('btn_dismiss_reminder_${item.id}'),
+                                        onPressed: () => _handleDismiss(item.id),
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: subtextColor,
+                                          minimumSize: const Size(0, 44),
+                                        ),
+                                        child: const Text('Dismiss'),
                                       ),
-                                      child: const Text('Dismiss'),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    ElevatedButton.icon(
-                                      onPressed: () {
-                                        context.go('${RoutePaths.bookService}?vehicleId=${item.vehicleId}');
-                                      },
-                                      icon: const Icon(Icons.calendar_month, size: 16),
-                                      label: const Text('Book Service'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: AppColors.accentRed,
-                                        foregroundColor: Colors.white,
+                                      ElevatedButton.icon(
+                                        key: Key('btn_book_reminder_${item.id}'),
+                                        onPressed: () {
+                                          context.go('${RoutePaths.bookService}?vehicleId=${item.vehicleId}');
+                                        },
+                                        icon: const Icon(Icons.calendar_month, size: 16),
+                                        label: const Text('Book Service'),
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: AppColors.accentRed,
+                                          foregroundColor: Colors.white,
+                                          minimumSize: const Size(0, 44),
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),

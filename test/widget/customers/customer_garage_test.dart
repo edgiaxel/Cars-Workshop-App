@@ -117,5 +117,18 @@ void main() {
       expect(find.text('Porsche 911 GT3'), findsOneWidget);
       expect(find.text('D 7777 GT'), findsOneWidget);
     });
+
+    testWidgets('renders cleanly at 375px mobile width without overflow', (tester) async {
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildGarageScreen());
+      await tester.pumpAndSettle();
+
+      expect(find.text('MY VEHICLES'), findsOneWidget);
+      expect(find.text('Toyota GR Yaris'), findsOneWidget);
+    });
   });
 }

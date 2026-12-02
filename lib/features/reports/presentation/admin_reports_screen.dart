@@ -31,11 +31,35 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
   WorkshopDailyMetrics? _dailyMetrics;
   WorkshopMonthlyMetrics? _monthlyMetrics;
 
-  final DateTime _selectedDate = DateTime.now();
+  late DateTime _selectedDate;
+  late DateTime _selectedMonth;
+
+  static const List<String> _monthNames = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  DateTime _jakartaToday() {
+    final wib = DateTime.now().toUtc().add(const Duration(hours: 7));
+    return DateTime(wib.year, wib.month, wib.day);
+  }
 
   @override
   void initState() {
     super.initState();
+    final today = _jakartaToday();
+    _selectedDate = today;
+    _selectedMonth = DateTime(today.year, today.month, 1);
     _tabController = TabController(length: 2, vsync: this);
     _loadMetrics();
   }
@@ -55,7 +79,7 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
     try {
       final repo = ref.read(reportsRepositoryProvider);
       final daily = await repo.fetchDailyMetrics(_selectedDate);
-      final monthly = await repo.fetchMonthlyMetrics(_selectedDate);
+      final monthly = await repo.fetchMonthlyMetrics(_selectedMonth);
 
       if (mounted) {
         setState(() {
@@ -74,6 +98,68 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
     }
   }
 
+  Future<void> _updateDailyDate(DateTime date) async {
+    setState(() {
+      _selectedDate = DateTime(date.year, date.month, date.day);
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      final repo = ref.read(reportsRepositoryProvider);
+      final daily = await repo.fetchDailyMetrics(_selectedDate);
+      if (mounted) {
+        setState(() {
+          _dailyMetrics = daily;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.toString();
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _updateMonthlyDate(DateTime month) async {
+    setState(() {
+      _selectedMonth = DateTime(month.year, month.month, 1);
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      final repo = ref.read(reportsRepositoryProvider);
+      final monthly = await repo.fetchMonthlyMetrics(_selectedMonth);
+      if (mounted) {
+        setState(() {
+          _monthlyMetrics = monthly;
+          _isLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.toString();
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  String _formatDateLabel(DateTime date) {
+    final y = date.year.toString().padLeft(4, '0');
+    final m = date.month.toString().padLeft(2, '0');
+    final d = date.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  String _formatMonthLabel(DateTime month) {
+    final name = _monthNames[(month.month - 1).clamp(0, 11)];
+    return '$name ${month.year}';
+  }
+
   void _onNavChanged(int index) {
     RoleNavigation.navigate(
       context,
@@ -81,10 +167,6 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
       index,
       currentIndex: 11,
     );
-  }
-
-  String _formatCurrency(double amount) {
-    return CurrencyFormatter.formatIdr((amount * 100).round());
   }
 
   @override
@@ -234,119 +316,165 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
         isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
     final subtextColor =
         isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+    final borderColor =
+        isDark ? AppColors.borderDark : AppColors.borderLight;
 
     return RefreshIndicator(
       onRefresh: _loadMetrics,
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
             children: [
-              Text(
-                'LIVE WORKSHOP OVERVIEW',
-                style: AppTypography.telemetrySmall(
-                  color: AppColors.accentRed,
-                  fontWeight: FontWeight.w800,
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'LIVE WORKSHOP OVERVIEW',
+                    style: AppTypography.telemetrySmall(
+                      color: AppColors.accentRed,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Date: ${_formatDateLabel(daily.reportDate)} (WIB)',
+                    style: AppTypography.bodySmall(color: subtextColor),
+                  ),
+                ],
               ),
-              Text(
-                'Date: ${daily.reportDate.toIso8601String().split('T').first}',
-                style: AppTypography.bodySmall(color: subtextColor),
+              _buildPeriodSwitcher(
+                prevKey: const Key('btn_daily_prev_day'),
+                resetKey: const Key('btn_daily_today'),
+                nextKey: const Key('btn_daily_next_day'),
+                resetLabel: 'Today',
+                borderColor: borderColor,
+                onPrev: () => _updateDailyDate(
+                  _selectedDate.subtract(const Duration(days: 1)),
+                ),
+                onReset: () => _updateDailyDate(_jakartaToday()),
+                onNext: () => _updateDailyDate(
+                  _selectedDate.add(const Duration(days: 1)),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
-          Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: [
-              _buildMetricCard(
-                context,
-                title: 'ACTIVE SERVICE ORDERS',
-                value: '${daily.activeOrdersCount}',
-                subtitle: 'In intake, repair or QC',
-                icon: Icons.directions_car,
-                accentColor: AppColors.info,
-                cardKey: 'card_active_orders',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'COMPLETED TODAY',
-                value: '${daily.completedTodayCount}',
-                subtitle: 'Ready for delivery or closed',
-                icon: Icons.check_circle_outline,
-                accentColor: AppColors.success,
-                cardKey: 'card_completed_today',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'BAY OCCUPANCY',
-                value: '${daily.bayOccupancyRate.toStringAsFixed(1)}%',
-                subtitle: '${daily.baysOccupied} of ${daily.totalBays} active bays',
-                icon: Icons.garage,
-                accentColor: daily.bayOccupancyRate > 80.0
-                    ? AppColors.warning
-                    : AppColors.accentRed,
-                cardKey: 'card_bay_occupancy',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'SETTLED REVENUE TODAY',
-                value: _formatCurrency(daily.settledRevenue),
-                subtitle: 'Cash, Card, QRIS settled',
-                icon: Icons.payments_outlined,
-                accentColor: AppColors.success,
-                cardKey: 'card_settled_revenue',
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final cardWidth = constraints.maxWidth < 520
+                  ? constraints.maxWidth
+                  : 240.0;
+              return Wrap(
+                spacing: 16,
+                runSpacing: 16,
+                children: [
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'ACTIVE SERVICE ORDERS',
+                    value: '${daily.activeOrdersCount}',
+                    subtitle: 'In intake, repair or QC',
+                    icon: Icons.directions_car,
+                    accentColor: AppColors.info,
+                    cardKey: 'card_active_orders',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'COMPLETED TODAY',
+                    value: '${daily.completedTodayCount}',
+                    subtitle: 'Ready for delivery or closed',
+                    icon: Icons.check_circle_outline,
+                    accentColor: AppColors.success,
+                    cardKey: 'card_completed_today',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'BAY OCCUPANCY',
+                    value: '${daily.bayOccupancyRate.toStringAsFixed(1)}%',
+                    subtitle: '${daily.baysOccupied} of ${daily.totalBays} active bays',
+                    icon: Icons.garage,
+                    accentColor: daily.bayOccupancyRate > 80.0
+                        ? AppColors.warning
+                        : AppColors.accentRed,
+                    cardKey: 'card_bay_occupancy',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'SETTLED REVENUE TODAY',
+                    value: CurrencyFormatter.formatIdr(daily.settledRevenueCents),
+                    subtitle: 'Cash, Card, QRIS settled',
+                    icon: Icons.payments_outlined,
+                    accentColor: AppColors.success,
+                    cardKey: 'card_settled_revenue',
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 20),
 
           PitCard(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 10,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.warning.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(
-                    Icons.account_balance_wallet_outlined,
-                    color: AppColors.warning,
-                    size: 28,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'TOTAL OUTSTANDING RECEIVABLES',
-                        style: AppTypography.telemetrySmall(
-                          color: subtextColor,
-                          fontWeight: FontWeight.w700,
-                        ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: AppColors.warning.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _formatCurrency(daily.outstandingReceivables),
-                        key: const Key('text_outstanding_receivables'),
-                        style: AppTypography.headlineMedium(
-                          color: textColor,
-                        ),
+                      child: const Icon(
+                        Icons.account_balance_wallet_outlined,
+                        color: AppColors.warning,
+                        size: 28,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Issued invoices pending full settlement from customers',
-                        style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                    const SizedBox(width: 14),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'TOTAL OUTSTANDING RECEIVABLES',
+                            style: AppTypography.telemetrySmall(
+                              color: subtextColor,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            CurrencyFormatter.formatIdr(
+                              daily.outstandingReceivablesCents,
+                            ),
+                            key: const Key('text_outstanding_receivables'),
+                            style: AppTypography.headlineMedium(
+                              color: textColor,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Issued invoices pending full settlement from customers',
+                            style: AppTypography.bodySmall(color: subtextColor),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
                 const StatusBadge(
                   label: 'Pending Settlement',
@@ -387,27 +515,41 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
                   ),
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '${daily.baysOccupied} Bays Engaged',
-                      style: AppTypography.bodySmall(
-                        color: textColor,
-                        fontWeight: FontWeight.w600,
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 12,
+                    runSpacing: 6,
+                    children: [
+                      Text(
+                        '${daily.baysOccupied} Bays Engaged',
+                        style: AppTypography.bodySmall(
+                          color: textColor,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    Text(
-                      '${daily.totalBays - daily.baysOccupied} Bays Available',
-                      style: AppTypography.bodySmall(
-                        color: AppColors.success,
-                        fontWeight: FontWeight.w600,
+                      Text(
+                        '${daily.totalBays - daily.baysOccupied} Bays Available',
+                        style: AppTypography.bodySmall(
+                          color: AppColors.success,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 20),
+
+          _buildCompletedOrdersSection(
+            context,
+            daily.completedOrders,
+            sectionKey: const Key('daily_completed_orders_section'),
+            emptyMessage:
+                'No completed or handed over service orders recorded for ${_formatDateLabel(daily.reportDate)}.',
           ),
         ],
       ),
@@ -433,75 +575,113 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
       child: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
             children: [
-              Text(
-                'MONTHLY FINANCIAL PERFORMANCE',
-                style: AppTypography.telemetrySmall(
-                  color: AppColors.accentRed,
-                  fontWeight: FontWeight.w800,
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'MONTHLY FINANCIAL PERFORMANCE',
+                    style: AppTypography.telemetrySmall(
+                      color: AppColors.accentRed,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${_formatMonthLabel(_selectedMonth)} (${_formatDateLabel(monthly.monthStart)} to ${_formatDateLabel(monthly.monthEnd)})',
+                    style: AppTypography.bodySmall(color: subtextColor),
+                  ),
+                ],
               ),
-              Text(
-                'Period: ${monthly.monthStart.toIso8601String().split('T').first} to ${monthly.monthEnd.toIso8601String().split('T').first}',
-                style: AppTypography.bodySmall(color: subtextColor),
+              _buildPeriodSwitcher(
+                prevKey: const Key('btn_monthly_prev_month'),
+                resetKey: const Key('btn_monthly_current_month'),
+                nextKey: const Key('btn_monthly_next_month'),
+                resetLabel: 'Current Month',
+                borderColor: borderColor,
+                onPrev: () => _updateMonthlyDate(
+                  DateTime(_selectedMonth.year, _selectedMonth.month - 1, 1),
+                ),
+                onReset: () {
+                  final today = _jakartaToday();
+                  _updateMonthlyDate(DateTime(today.year, today.month, 1));
+                },
+                onNext: () => _updateMonthlyDate(
+                  DateTime(_selectedMonth.year, _selectedMonth.month + 1, 1),
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
-          Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: [
-              _buildMetricCard(
-                context,
-                title: 'ORDERS COMPLETED',
-                value: '${monthly.totalOrdersCompleted}',
-                subtitle: 'Delivered in current month',
-                icon: Icons.task_alt,
-                accentColor: AppColors.info,
-                cardKey: 'card_monthly_completed',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'GROSS SETTLED REVENUE',
-                value: _formatCurrency(monthly.grossRevenue),
-                subtitle: 'Total settled payments',
-                icon: Icons.monetization_on_outlined,
-                accentColor: AppColors.success,
-                cardKey: 'card_gross_revenue',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'PARTS COGS CONSUMED',
-                value: _formatCurrency(monthly.partsCogs),
-                subtitle: 'Direct inventory cost',
-                icon: Icons.inventory_2_outlined,
-                accentColor: AppColors.warning,
-                cardKey: 'card_parts_cogs',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'LABOR REVENUE',
-                value: _formatCurrency(monthly.laborRevenue),
-                subtitle: 'Service operations total',
-                icon: Icons.handyman_outlined,
-                accentColor: AppColors.accentRed,
-                cardKey: 'card_labor_revenue',
-              ),
-              _buildMetricCard(
-                context,
-                title: 'GROSS MARGIN',
-                value: _formatCurrency(monthly.grossMargin),
-                subtitle:
-                    'Margin Rate: ${monthly.grossMarginPercentage.toStringAsFixed(1)}%',
-                icon: Icons.trending_up,
-                accentColor: AppColors.success,
-                cardKey: 'card_gross_margin',
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final cardWidth = constraints.maxWidth < 520
+                  ? constraints.maxWidth
+                  : 240.0;
+              return Wrap(
+                spacing: 16,
+                runSpacing: 16,
+                children: [
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'ORDERS COMPLETED',
+                    value: '${monthly.totalOrdersCompleted}',
+                    subtitle: 'Delivered in selected month',
+                    icon: Icons.task_alt,
+                    accentColor: AppColors.info,
+                    cardKey: 'card_monthly_completed',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'GROSS SETTLED REVENUE',
+                    value: CurrencyFormatter.formatIdr(monthly.grossRevenueCents),
+                    subtitle: 'Total settled payments',
+                    icon: Icons.monetization_on_outlined,
+                    accentColor: AppColors.success,
+                    cardKey: 'card_gross_revenue',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'PARTS COGS CONSUMED',
+                    value: CurrencyFormatter.formatIdr(monthly.partsCogsCents),
+                    subtitle: 'Direct inventory cost',
+                    icon: Icons.inventory_2_outlined,
+                    accentColor: AppColors.warning,
+                    cardKey: 'card_parts_cogs',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'LABOR REVENUE',
+                    value: CurrencyFormatter.formatIdr(monthly.laborRevenueCents),
+                    subtitle: 'Service operations total',
+                    icon: Icons.handyman_outlined,
+                    accentColor: AppColors.accentRed,
+                    cardKey: 'card_labor_revenue',
+                  ),
+                  _buildMetricCard(
+                    context,
+                    width: cardWidth,
+                    title: 'GROSS MARGIN',
+                    value: CurrencyFormatter.formatIdr(monthly.grossMarginCents),
+                    subtitle:
+                        'Margin Rate: ${monthly.grossMarginPercentage.toStringAsFixed(1)}%',
+                    icon: Icons.trending_up,
+                    accentColor: AppColors.success,
+                    cardKey: 'card_gross_margin',
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 24),
 
@@ -517,11 +697,13 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'TOP CONSUMED PARTS (BY VOLUME & COGS)',
-                      style: AppTypography.telemetrySmall(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'TOP CONSUMED PARTS (BY VOLUME & COGS)',
+                        style: AppTypography.telemetrySmall(
+                          color: textColor,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -596,7 +778,7 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
                                 ),
                               ),
                               Text(
-                                'COGS: ${_formatCurrency(item.totalCogs)}',
+                                'COGS: ${CurrencyFormatter.formatIdr(item.totalCogsCents)}',
                                 style: AppTypography.bodySmall(
                                   color: subtextColor,
                                 ),
@@ -624,11 +806,13 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
                       size: 20,
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      'MECHANIC WORKLOAD & INCENTIVE ALLOCATION',
-                      style: AppTypography.telemetrySmall(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Text(
+                        'MECHANIC WORKLOAD & INCENTIVE ALLOCATION',
+                        style: AppTypography.telemetrySmall(
+                          color: textColor,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -702,7 +886,9 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              _formatCurrency(item.totalIncentive),
+                              CurrencyFormatter.formatIdr(
+                                item.totalIncentiveCents,
+                              ),
                               style: AppTypography.labelMedium(
                                 color: AppColors.success,
                                 fontWeight: FontWeight.w700,
@@ -716,6 +902,233 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
               ],
             ),
           ),
+          const SizedBox(height: 20),
+
+          _buildCompletedOrdersSection(
+            context,
+            monthly.completedOrders,
+            sectionKey: const Key('monthly_completed_orders_section'),
+            emptyMessage:
+                'No completed or handed over service orders recorded for ${_formatMonthLabel(_selectedMonth)}.',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPeriodSwitcher({
+    required Key prevKey,
+    required Key resetKey,
+    required Key nextKey,
+    required String resetLabel,
+    required Color borderColor,
+    required VoidCallback onPrev,
+    required VoidCallback onReset,
+    required VoidCallback onNext,
+  }) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton(
+          key: prevKey,
+          onPressed: onPrev,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            side: BorderSide(color: borderColor),
+          ),
+          child: const Icon(Icons.chevron_left, size: 20),
+        ),
+        OutlinedButton(
+          key: resetKey,
+          onPressed: onReset,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            side: BorderSide(color: borderColor),
+          ),
+          child: Text(resetLabel),
+        ),
+        OutlinedButton(
+          key: nextKey,
+          onPressed: onNext,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(44, 44),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            side: BorderSide(color: borderColor),
+          ),
+          child: const Icon(Icons.chevron_right, size: 20),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCompletedOrdersSection(
+    BuildContext context,
+    List<CompletedOrderSummary> orders, {
+    required Key sectionKey,
+    required String emptyMessage,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor =
+        isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
+    final subtextColor =
+        isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+    final borderColor =
+        isDark ? AppColors.borderDark : AppColors.borderLight;
+
+    return PitCard(
+      key: sectionKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.assignment_turned_in_outlined,
+                    color: AppColors.accentRed,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      'COMPLETED & HANDED OVER ORDERS',
+                      style: AppTypography.telemetrySmall(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              StatusBadge(
+                label: '${orders.length} ORDERS',
+                type: orders.isNotEmpty
+                    ? StatusBadgeType.success
+                    : StatusBadgeType.neutral,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (orders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.inbox_outlined,
+                      size: 36,
+                      color: subtextColor,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      emptyMessage,
+                      style: AppTypography.bodyMedium(color: subtextColor),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: orders.length,
+              separatorBuilder: (_, _) =>
+                  Divider(height: 18, color: borderColor),
+              itemBuilder: (context, index) {
+                final order = orders[index];
+                final isFullyPaid = order.hasInvoice &&
+                    order.amountPaidCents >= order.totalAmountCents;
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          order.orderNumber,
+                          style: AppTypography.labelLarge(
+                            color: textColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.plateBackground,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            order.licensePlate,
+                            style: AppTypography.telemetrySmall(
+                              color: AppColors.plateText,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        StatusBadge(
+                          label: order.status.toUpperCase(),
+                          type: order.isClosed
+                              ? StatusBadgeType.success
+                              : StatusBadgeType.info,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${order.vehicleLabel} • Customer: ${order.customerName}',
+                      style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          order.hasInvoice
+                              ? 'Invoice: ${order.invoiceNumber}'
+                              : 'Invoice: Not issued yet',
+                          style: AppTypography.telemetrySmall(
+                            color: order.hasInvoice
+                                ? textColor
+                                : AppColors.warning,
+                          ),
+                        ),
+                        if (order.hasInvoice)
+                          Text(
+                            'Paid ${CurrencyFormatter.formatIdr(order.amountPaidCents)} / ${CurrencyFormatter.formatIdr(order.totalAmountCents)}',
+                            style: AppTypography.telemetrySmall(
+                              color: isFullyPaid
+                                  ? AppColors.success
+                                  : AppColors.warning,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
+            ),
         ],
       ),
     );
@@ -723,6 +1136,7 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
 
   Widget _buildMetricCard(
     BuildContext context, {
+    double width = 240,
     required String title,
     required String value,
     required String subtitle,
@@ -737,7 +1151,7 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
         isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
 
     return SizedBox(
-      width: 240,
+      width: width,
       child: PitCard(
         key: Key(cardKey),
         child: Column(

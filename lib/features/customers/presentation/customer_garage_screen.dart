@@ -97,16 +97,28 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
         return;
       }
 
-      final customerData = await client
+      var customerData = await client
           .from('customers')
           .select('id, full_name, customer_type, company_name')
           .eq('profile_id', user.id)
           .maybeSingle();
 
       if (customerData == null) {
+        try {
+          await client.rpc('ensure_customer_record');
+          customerData = await client
+              .from('customers')
+              .select('id, full_name, customer_type, company_name')
+              .eq('profile_id', user.id)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
+      if (customerData == null) {
         if (mounted) {
           setState(() {
             _vehicles = [];
+            _errorMessage = 'Customer profile could not be initialized. Tap RETRY to try again.';
             _isLoading = false;
           });
         }
@@ -219,11 +231,21 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
       if (user == null) {
         throw Exception('Please sign in again before registering a vehicle.');
       }
-      final cust = await client
+      var cust = await client
           .from('customers')
           .select('id')
           .eq('profile_id', user.id)
           .maybeSingle();
+      if (cust == null) {
+        try {
+          await client.rpc('ensure_customer_record');
+          cust = await client
+              .from('customers')
+              .select('id')
+              .eq('profile_id', user.id)
+              .maybeSingle();
+        } catch (_) {}
+      }
       _customerRecordId = cust?['id'] as String?;
     }
 
@@ -231,17 +253,26 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
       throw Exception('Customer account record was not found.');
     }
 
-    await client.from('vehicles').insert({
-      'customer_id': _customerRecordId,
-      'license_plate': newVehicle.licensePlate,
-      'make': newVehicle.make,
-      'model': newVehicle.model,
-      'year': newVehicle.year,
-      'mileage': newVehicle.mileageKm,
-      'color': newVehicle.colorName.isEmpty ? null : newVehicle.colorName,
-      'engine_type': newVehicle.trim.isEmpty ? null : newVehicle.trim,
-      'notes': 'Registered via Customer Garage',
-    });
+    try {
+      await client.from('vehicles').insert({
+        'customer_id': _customerRecordId,
+        'license_plate': newVehicle.licensePlate,
+        'make': newVehicle.make,
+        'model': newVehicle.model,
+        'year': newVehicle.year,
+        'mileage': newVehicle.mileageKm,
+        'color': newVehicle.colorName.isEmpty ? null : newVehicle.colorName,
+        'engine_type': newVehicle.trim.isEmpty ? null : newVehicle.trim,
+        'notes': 'Registered via Customer Garage',
+      });
+    } on PostgrestException catch (e) {
+      if (e.code == '23505') {
+        throw Exception(
+          'License plate "${newVehicle.licensePlate}" is already registered in PitMate.',
+        );
+      }
+      throw Exception('Failed to register vehicle: ${e.message}');
+    }
 
     await _loadVehiclesFromDb();
   }
@@ -342,10 +373,14 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                   const SizedBox(height: 16),
                 ],
 
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 8,
                   children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           'MY VEHICLES',
@@ -387,6 +422,9 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                       onPressed: _openAddVehicleSheet,
                       icon: const Icon(Icons.add, size: 18),
                       label: const Text('ADD VEHICLE'),
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                      ),
                     ),
                   ],
                 ),
@@ -423,12 +461,16 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                                   ? AppColors.textSecondaryDark
                                   : AppColors.textSecondaryLight,
                             ),
+                            textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 16),
                           ElevatedButton.icon(
                             onPressed: _openAddVehicleSheet,
                             icon: const Icon(Icons.add, size: 18),
                             label: const Text('REGISTER FIRST VEHICLE'),
+                            style: ElevatedButton.styleFrom(
+                              minimumSize: const Size(0, 44),
+                            ),
                           ),
                         ],
                       ),
@@ -674,8 +716,11 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
             const SizedBox(height: 12),
             const Divider(height: 1, thickness: 1),
             const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
               children: [
                 Text(
                   vehicle.bayAssignment != null
@@ -702,6 +747,9 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                         ? 'TRACK SERVICE'
                         : 'BOOK SERVICE',
                   ),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                  ),
                 ),
               ],
             ),
@@ -715,7 +763,7 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
     switch (vehicle.status) {
       case VehicleStatus.inWorkshop:
         return StatusBadge.info(
-          'IN WORKSHOP (${vehicle.bayAssignment ?? "BAY"})',
+          'IN WORKSHOP',
           icon: Icons.build,
         );
       case VehicleStatus.passedQC:
@@ -1087,6 +1135,9 @@ class _AddVehicleSheetState extends State<_AddVehicleSheet> {
               ElevatedButton(
                 key: const Key('submit-add-vehicle-button'),
                 onPressed: (_isDuplicate || _isSubmitting) ? null : _submit,
+                style: ElevatedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                ),
                 child: _isSubmitting
                     ? const SizedBox(
                         height: 20,

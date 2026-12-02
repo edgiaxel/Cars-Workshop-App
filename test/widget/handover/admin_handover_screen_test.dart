@@ -254,10 +254,11 @@ void main() {
     expect(find.text('Invoice is fully settled. No payment override required.'),
         findsOneWidget);
 
-    final buttonFinder =
-        find.text('Complete Handover & Close Service Order');
+    final buttonFinder = find.byKey(const Key('btn_complete_handover'));
     await tester.ensureVisible(buttonFinder);
     await tester.pumpAndSettle();
+
+    expect(find.text('COMPLETE HANDOVER & FINISH SERVICE'), findsOneWidget);
 
     await tester.tap(buttonFinder);
     await tester.pumpAndSettle();
@@ -269,10 +270,13 @@ void main() {
     expect(fakeRepo.lastOverrideReason, isNull);
 
     expect(find.textContaining('handed over successfully'), findsOneWidget);
+    expect(find.textContaining('maintenance reminders generated'), findsOneWidget);
+    // Auto-switched to Handover History tab showing newly closed order
+    expect(find.text('SO-20261124-001'), findsOneWidget);
   });
 
   testWidgets(
-      'Unpaid order enforces payment override reason before enabling handover',
+      'Unpaid order enforces payment override reason or Tempo checkbox before enabling handover',
       (tester) async {
     final fakeRepo = FakeHandoverRepository(
       pendingQueue: [unpaidOrder],
@@ -290,10 +294,11 @@ void main() {
 
     expect(find.text('Payment Incomplete: Authorized Override Required'),
         findsOneWidget);
+    expect(find.text('GO TO INVOICES'), findsOneWidget);
+    expect(find.text('Release with unpaid balance (Tempo)'), findsOneWidget);
     expect(find.text('Payment Override Reason *'), findsOneWidget);
 
-    final buttonFinder = find.widgetWithText(
-        ElevatedButton, 'Complete Handover & Close Service Order');
+    final buttonFinder = find.byKey(const Key('btn_complete_handover'));
     await tester.ensureVisible(buttonFinder);
     await tester.pumpAndSettle();
 
@@ -301,7 +306,7 @@ void main() {
     expect(button.onPressed, isNull);
 
     final overrideFieldFinder =
-        find.widgetWithText(TextFormField, 'Payment Override Reason *');
+        find.byKey(const Key('input_handover_override_reason'));
     await tester.ensureVisible(overrideFieldFinder);
     await tester.pumpAndSettle();
 
@@ -343,8 +348,7 @@ void main() {
     await tester.tap(find.text('Process Handover'));
     await tester.pumpAndSettle();
 
-    final buttonFinder = find.widgetWithText(
-        ElevatedButton, 'Complete Handover & Close Service Order');
+    final buttonFinder = find.byKey(const Key('btn_complete_handover'));
     await tester.ensureVisible(buttonFinder);
     await tester.pumpAndSettle();
 
@@ -376,6 +380,51 @@ void main() {
     expect(find.text('ALL 4 ITEMS VERIFIED'), findsOneWidget);
   });
 
+  testWidgets(
+      'Order without invoice shows NO INVOICE ISSUED YET banner and disables completion on 375px mobile',
+      (tester) async {
+    final noInvoiceOrder = HandoverOrderCandidate(
+      orderId: 'so-no-inv',
+      orderNumber: 'SO-20261201-007',
+      status: 'completed',
+      customerId: 'cust-007',
+      customerName: 'Max Verstappen',
+      vehicleId: 'veh-007',
+      vehiclePlate: 'B 1 MAX',
+      vehicleMake: 'Red Bull',
+      vehicleModel: 'RB20',
+      odometer: 4500,
+      createdAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+
+    final fakeRepo = FakeHandoverRepository(
+      pendingQueue: [noInvoiceOrder],
+    );
+
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(createTestWidget(fakeRepo));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('notification_bell_button')), findsOneWidget);
+    expect(find.text('NO INVOICE'), findsOneWidget);
+
+    await tester.tap(find.text('Process Handover'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('NO INVOICE ISSUED YET'), findsOneWidget);
+    expect(find.byKey(const Key('btn_handover_go_to_invoices')), findsOneWidget);
+
+    final buttonFinder = find.byKey(const Key('btn_complete_handover'));
+    await tester.ensureVisible(buttonFinder);
+    await tester.pumpAndSettle();
+    final button = tester.widget<ElevatedButton>(buttonFinder);
+    expect(button.onPressed, isNull);
+  });
+
   testWidgets('Switching between Ready for Handover and Handover History tabs',
       (tester) async {
     final fakeRepo = FakeHandoverRepository(
@@ -398,5 +447,40 @@ void main() {
 
     expect(find.text('SO-20261123-099'), findsOneWidget);
     expect(find.text('B 1 NIKI'), findsOneWidget);
+  });
+
+  testWidgets('Tapping Tempo override checkbox populates default override reason and enables handover',
+      (tester) async {
+    final fakeRepo = FakeHandoverRepository(
+      pendingQueue: [unpaidOrder],
+    );
+
+    tester.view.physicalSize = const Size(1280, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    await tester.pumpWidget(createTestWidget(fakeRepo));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Process Handover'));
+    await tester.pumpAndSettle();
+
+    final tempoCheckbox = find.byKey(const Key('chk_handover_unpaid_override'));
+    await tester.ensureVisible(tempoCheckbox);
+    await tester.tap(tempoCheckbox);
+    await tester.pumpAndSettle();
+
+    final buttonFinder = find.byKey(const Key('btn_complete_handover'));
+    await tester.ensureVisible(buttonFinder);
+    await tester.pumpAndSettle();
+
+    final btn = tester.widget<ElevatedButton>(buttonFinder);
+    expect(btn.onPressed, isNotNull);
+
+    await tester.tap(buttonFinder);
+    await tester.pumpAndSettle();
+
+    expect(fakeRepo.recordCalled, isTrue);
+    expect(fakeRepo.lastOverrideReason, contains('Tempo'));
   });
 }

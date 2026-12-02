@@ -77,5 +77,50 @@ void main() {
       expect(summary.invoiceNumber, 'INV-2026-001');
       expect(summary.outstandingBalanceCents, 250000000);
     });
+
+    test('CustomerServiceOrderHistoryItem picks latest non-cancelled invoice', () {
+      final item = CustomerServiceOrderHistoryItem.fromJson({
+        'id': 'so-hist-1',
+        'order_number': 'SO-20261201-0005',
+        'status': 'closed',
+        'odometer': 21000,
+        'created_at': '2026-12-01T08:00:00.000Z',
+        'updated_at': '2026-12-01T14:00:00.000Z',
+        'vehicles': {
+          'make': 'Honda',
+          'model': 'Civic RS',
+          'year': 2023,
+          'license_plate': 'B 777 HON',
+        },
+        'invoices': [
+          {
+            'id': 'inv-old-cancelled',
+            'invoice_number': 'INV-OLD',
+            'status': 'cancelled',
+            'total_amount_cents': 5000000,
+            'amount_paid_cents': 0,
+            'outstanding_balance_cents': 5000000,
+            'created_at': '2026-12-01T10:00:00.000Z',
+          },
+          {
+            'id': 'inv-new-paid',
+            'invoice_number': 'INV-NEW-005',
+            'status': 'paid',
+            'total_amount_cents': 85000000,
+            'amount_paid_cents': 85000000,
+            'outstanding_balance_cents': 0,
+            'created_at': '2026-12-01T12:00:00.000Z',
+          },
+        ],
+      });
+
+      expect(item.isCompletedOrClosed, isTrue);
+      expect(item.isClosed, isTrue);
+      expect(item.isActive, isFalse);
+      expect(item.vehicleLabel, 'Honda Civic RS');
+      expect(item.invoiceId, 'inv-new-paid');
+      expect(item.invoiceNumber, 'INV-NEW-005');
+      expect(item.isPaid, isTrue);
+    });
   });
 }

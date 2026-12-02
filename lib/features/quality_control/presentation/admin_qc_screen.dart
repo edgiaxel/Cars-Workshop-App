@@ -7,6 +7,7 @@ import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
@@ -268,10 +269,22 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     if (!mounted) return;
 
     if (result.isSuccess) {
+      final router = GoRouter.maybeOf(context);
+      ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('QC PASSED: Service order ${_selectedOrder?.orderNumber ?? ''} marked as COMPLETED.'),
+          content: Text(
+            'QC PASSED: Service order ${_selectedOrder?.orderNumber ?? ''} marked as COMPLETED.',
+          ),
           backgroundColor: AppColors.success,
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'GO TO INVOICES',
+            textColor: Colors.white,
+            onPressed: () {
+              router?.go(RoutePaths.adminInvoices);
+            },
+          ),
         ),
       );
       await _loadData();
@@ -285,6 +298,15 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     }
 
     if (mounted) setState(() => _isActionInProgress = false);
+  }
+
+  void _passAllChecklistItems() {
+    if (_activeInspection == null) return;
+    setState(() {
+      for (final item in _activeInspection!.items) {
+        _itemPassStatus[item.id] = true;
+      }
+    });
   }
 
   Future<void> _failAndReturnToRepair() async {
@@ -379,7 +401,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
       actions: [
         if (_activeInspection != null)
           Padding(
-            padding: const EdgeInsets.only(right: 12.0),
+            padding: const EdgeInsets.only(right: 4.0),
             child: Center(
               child: StatusBadge(
                 label: _activeInspection!.status.displayName.toUpperCase(),
@@ -391,6 +413,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
               ),
             ),
           ),
+        const NotificationBellButton(),
       ],
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -672,7 +695,13 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('SELECT PENDING ORDER FOR QC', style: AppTypography.labelMedium(color: AppColors.accentRed)),
+              Expanded(
+                child: Text(
+                  'SELECT PENDING ORDER FOR QC',
+                  style: AppTypography.labelMedium(color: AppColors.accentRed),
+                ),
+              ),
+              const SizedBox(width: 8),
               Text('${_pendingOrders.length} in queue', style: AppTypography.labelSmall()),
             ],
           ),
@@ -792,42 +821,45 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            runAlignment: WrapAlignment.start,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 8,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          _selectedOrder!.orderNumber,
-                          style: AppTypography.headlineSmall(
-                            color: textColor,
-                          ),
-                        ),
-                        const SizedBox(width: AppSpacing.space8),
-                        StatusBadge(
-                          label: 'QC IN PROGRESS',
-                          type: StatusBadgeType.warning,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      _selectedOrder!.vehicleDescription,
-                      style: AppTypography.bodyLarge(
-                        color: AppColors.accentRed,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.space8),
               Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: AppSpacing.space8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        _selectedOrder!.orderNumber,
+                        style: AppTypography.headlineSmall(
+                          color: textColor,
+                        ),
+                      ),
+                      const StatusBadge(
+                        label: 'QC IN PROGRESS',
+                        type: StatusBadgeType.warning,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _selectedOrder!.vehicleDescription,
+                    style: AppTypography.bodyLarge(
+                      color: AppColors.accentRed,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     'Bay: ${_selectedOrder!.assignedBay ?? 'Bay 01'}',
@@ -848,13 +880,16 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'CHECKLIST COMPLETION: $passedCount OF $totalCount VERIFIED',
-                style: AppTypography.labelMedium(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
+              Expanded(
+                child: Text(
+                  'CHECKLIST COMPLETION: $passedCount OF $totalCount VERIFIED',
+                  style: AppTypography.labelMedium(
+                    color: textColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 '${(progressFraction * 100).toInt()}%',
                 style: AppTypography.labelLarge(
@@ -876,6 +911,29 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
               ),
             ),
           ),
+          if (totalCount > 0) ...[
+            const SizedBox(height: AppSpacing.space12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton.icon(
+                key: const Key('btn_qc_pass_all'),
+                onPressed: _isActionInProgress ? null : _passAllChecklistItems,
+                icon: const Icon(Icons.done_all, size: 18, color: AppColors.success),
+                label: Text(
+                  'PASS ALL 5 CHECKS',
+                  style: AppTypography.labelMedium(
+                    color: AppColors.success,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                  side: const BorderSide(color: AppColors.success),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -933,18 +991,24 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        Icon(catIcon, color: AppColors.accentRed, size: 22),
-                        const SizedBox(width: AppSpacing.space8),
-                        Text(
-                          categoryName.toUpperCase(),
-                          style: AppTypography.headlineSmall(
-                            color: textColor,
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Icon(catIcon, color: AppColors.accentRed, size: 22),
+                          const SizedBox(width: AppSpacing.space8),
+                          Flexible(
+                            child: Text(
+                              categoryName.toUpperCase(),
+                              style: AppTypography.headlineSmall(
+                                color: textColor,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
@@ -1069,33 +1133,37 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
       key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? activeColor : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: isSelected ? activeColor : AppColors.borderLight,
-            width: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 52, minHeight: 44),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          decoration: BoxDecoration(
+            color: isSelected ? activeColor : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: isSelected ? activeColor : AppColors.borderLight,
+              width: 1,
+            ),
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: isSelected ? Colors.white : AppColors.textSecondaryLight,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: AppTypography.labelSmall(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
                 color: isSelected ? Colors.white : AppColors.textSecondaryLight,
-                fontWeight: isSelected ? FontWeight.w800 : FontWeight.w500,
               ),
-            ),
-          ],
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: AppTypography.labelSmall(
+                  color: isSelected ? Colors.white : AppColors.textSecondaryLight,
+                  fontWeight: isSelected ? FontWeight.w800 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1111,9 +1179,11 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
             children: [
               const Icon(Icons.notes_outlined, size: 20, color: AppColors.accentRed),
               const SizedBox(width: AppSpacing.space8),
-              Text(
-                'INSPECTOR GENERAL NOTES & SIGN-OFF OBSERVATIONS',
-                style: AppTypography.labelMedium(color: textColor, fontWeight: FontWeight.w700),
+              Expanded(
+                child: Text(
+                  'INSPECTOR GENERAL NOTES & SIGN-OFF OBSERVATIONS',
+                  style: AppTypography.labelMedium(color: textColor, fontWeight: FontWeight.w700),
+                ),
               ),
             ],
           ),
@@ -1154,7 +1224,8 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.success,
             foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            minimumSize: const Size(200, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             elevation: 2,
           ),
         );
@@ -1173,18 +1244,19 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.accentRed,
             foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+            minimumSize: const Size(200, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
             elevation: 2,
           ),
         );
 
         if (isSmall) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          return Wrap(
+            spacing: AppSpacing.space12,
+            runSpacing: AppSpacing.space12,
             children: [
-              passButton,
-              const SizedBox(height: AppSpacing.space12),
-              returnButton,
+              SizedBox(width: constraints.maxWidth, child: passButton),
+              SizedBox(width: constraints.maxWidth, child: returnButton),
             ],
           );
         } else {

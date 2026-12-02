@@ -93,8 +93,13 @@ void main() {
     expect(find.text('All Vehicles Fully Serviced'), findsOneWidget);
   });
 
-  testWidgets('CustomerRemindersScreen renders reminder cards with interval details and action buttons',
+  testWidgets('CustomerRemindersScreen renders reminder cards with interval details and action buttons cleanly on 375px',
       (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final fakeRepo = FakeReminderRepository(reminders: sampleReminders);
 
     await tester.pumpWidget(

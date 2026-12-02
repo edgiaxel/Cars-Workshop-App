@@ -63,6 +63,7 @@ class _CustomerEstimateApprovalScreenState
   List<Map<String, dynamic>> _availableEstimates = [];
   String? _selectedEstimateId;
   final Set<String> _selectedOptionalItemIds = {};
+  double _workshopTaxPercent = 11.0;
 
   @override
   void initState() {
@@ -107,6 +108,19 @@ class _CustomerEstimateApprovalScreenState
     });
 
     try {
+      if (client != null) {
+        try {
+          final settings = await client
+              .from('workshop_settings')
+              .select('tax_percent')
+              .limit(1)
+              .maybeSingle();
+          if (settings != null && settings['tax_percent'] is num) {
+            _workshopTaxPercent = (settings['tax_percent'] as num).toDouble();
+          }
+        } catch (_) {}
+      }
+
       final repo = ref.read(estimateRepositoryProvider);
       EstimateModel? loadedEstimate;
       String? resolvedOrderId = orderId;
@@ -129,11 +143,22 @@ class _CustomerEstimateApprovalScreenState
       } else if (client != null) {
         final user = client.auth.currentUser;
         if (user != null) {
-          final cust = await client
+          var cust = await client
               .from('customers')
               .select('id')
               .eq('profile_id', user.id)
               .maybeSingle();
+
+          if (cust == null) {
+            try {
+              await client.rpc('ensure_customer_record');
+              cust = await client
+                  .from('customers')
+                  .select('id')
+                  .eq('profile_id', user.id)
+                  .maybeSingle();
+            } catch (_) {}
+          }
 
           if (cust != null) {
             final custId = cust['id'] as String;
@@ -389,54 +414,9 @@ class _CustomerEstimateApprovalScreenState
     final est = _estimate;
     if (est == null) return;
 
-    final reasonController = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
-      builder: (ctx) {
-        return AlertDialog(
-          title: Text(
-            'DECLINE WORK ESTIMATE',
-            style: AppTypography.headlineSmall(
-              color: AppColors.danger,
-            ).copyWith(fontWeight: FontWeight.w700),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Please specify the reason for declining this repair estimate so the service advisor can assist you:',
-                style: AppTypography.bodyMedium(),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('field_rejection_reason'),
-                controller: reasonController,
-                maxLines: 3,
-                decoration: InputDecoration(
-                  hintText: 'e.g. Total cost exceeds budget / vehicle needed immediately...',
-                  border: OutlineInputBorder(borderRadius: AppSpacing.roundedSmall),
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(null),
-              child: const Text('Back'),
-            ),
-            ElevatedButton(
-              key: const Key('btn_confirm_dialog_reject'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.danger,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () => Navigator.of(ctx).pop(reasonController.text.trim()),
-              child: const Text('Decline Estimate'),
-            ),
-          ],
-        );
-      },
+      builder: (ctx) => const _RejectEstimateDialog(),
     );
 
     if (reason == null) return;
@@ -545,7 +525,9 @@ class _CustomerEstimateApprovalScreenState
           : _estimate == null
               ? _buildEmptyState(context, isDark, textColor, mutedColor)
               : SingleChildScrollView(
-                  padding: AppSpacing.p24,
+                  padding: MediaQuery.sizeOf(context).width < 600
+                      ? AppSpacing.p16
+                      : AppSpacing.p24,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -691,11 +673,17 @@ class _CustomerEstimateApprovalScreenState
                       onPressed: () => context.go(RoutePaths.customerTracking),
                       icon: const Icon(Icons.track_changes, size: 18),
                       label: const Text('LIVE TRACKING'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                      ),
                     ),
                     ElevatedButton.icon(
                       onPressed: () => context.go(RoutePaths.bookService),
                       icon: const Icon(Icons.calendar_month, size: 18),
                       label: const Text('BOOK SERVICE'),
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                      ),
                     ),
                   ],
                 ),
@@ -888,90 +876,121 @@ class _CustomerEstimateApprovalScreenState
     Color mutedColor,
     Color borderColor,
   ) {
-    return Row(
-      children: [
-        Expanded(
-          child: PitCard(
-            padding: AppSpacing.p12,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    final cards = <Widget>[
+      PitCard(
+        padding: AppSpacing.p12,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    const Icon(Icons.build_circle_outlined, size: 16, color: AppColors.racingRed),
-                    const SizedBox(width: 6),
-                    Text('PARTS CHARGES', style: AppTypography.labelSmall(color: mutedColor)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  EstimateModel.formatIdr(_partsTotalCents),
-                  key: const Key('text_parts_breakdown_total'),
-                  style: AppTypography.telemetryLarge(
-                    color: textColor,
-                    fontWeight: FontWeight.w700,
+                const Icon(Icons.build_circle_outlined, size: 16, color: AppColors.racingRed),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'PARTS CHARGES',
+                    style: AppTypography.labelSmall(color: mutedColor),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: 6),
+            Text(
+              EstimateModel.formatIdr(_partsTotalCents),
+              key: const Key('text_parts_breakdown_total'),
+              style: AppTypography.telemetryLarge(
+                color: textColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: PitCard(
-            padding: AppSpacing.p12,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      ),
+      PitCard(
+        padding: AppSpacing.p12,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    const Icon(Icons.engineering_outlined, size: 16, color: AppColors.info),
-                    const SizedBox(width: 6),
-                    Text('LABOR CHARGES', style: AppTypography.labelSmall(color: mutedColor)),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  EstimateModel.formatIdr(_laborTotalCents),
-                  key: const Key('text_labor_breakdown_total'),
-                  style: AppTypography.telemetryLarge(
-                    color: textColor,
-                    fontWeight: FontWeight.w700,
+                const Icon(Icons.engineering_outlined, size: 16, color: AppColors.info),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'LABOR CHARGES',
+                    style: AppTypography.labelSmall(color: mutedColor),
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: 6),
+            Text(
+              EstimateModel.formatIdr(_laborTotalCents),
+              key: const Key('text_labor_breakdown_total'),
+              style: AppTypography.telemetryLarge(
+                color: textColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
         ),
-        if (_packagesTotalCents > 0) ...[
-          const SizedBox(width: 12),
-          Expanded(
-            child: PitCard(
-              padding: AppSpacing.p12,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+      ),
+      if (_packagesTotalCents > 0)
+        PitCard(
+          padding: AppSpacing.p12,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.inventory_2_outlined, size: 16, color: AppColors.warning),
-                      const SizedBox(width: 6),
-                      Text('PACKAGES', style: AppTypography.labelSmall(color: mutedColor)),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    EstimateModel.formatIdr(_packagesTotalCents),
-                    style: AppTypography.telemetryLarge(
-                      color: textColor,
-                      fontWeight: FontWeight.w700,
+                  const Icon(Icons.inventory_2_outlined, size: 16, color: AppColors.warning),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'PACKAGES',
+                      style: AppTypography.labelSmall(color: mutedColor),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 6),
+              Text(
+                EstimateModel.formatIdr(_packagesTotalCents),
+                style: AppTypography.telemetryLarge(
+                  color: textColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
           ),
-        ],
-      ],
+        ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (int i = 0; i < cards.length; i++) ...[
+                cards[i],
+                if (i < cards.length - 1) const SizedBox(height: 10),
+              ],
+            ],
+          );
+        }
+        return Row(
+          children: [
+            for (int i = 0; i < cards.length; i++) ...[
+              Expanded(child: cards[i]),
+              if (i < cards.length - 1) const SizedBox(width: 12),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -994,14 +1013,16 @@ class _CustomerEstimateApprovalScreenState
             children: [
               const Icon(Icons.receipt_long, size: 18, color: AppColors.racingRed),
               const SizedBox(width: 8),
-              Text(
-                'ITEMIZED REPAIR BREAKDOWN',
-                style: AppTypography.labelLarge(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
+              Expanded(
+                child: Text(
+                  'ITEMIZED REPAIR BREAKDOWN',
+                  style: AppTypography.labelLarge(
+                    color: textColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 '${_items.length} ITEMS',
                 style: AppTypography.telemetrySmall(color: mutedColor),
@@ -1036,34 +1057,56 @@ class _CustomerEstimateApprovalScreenState
                         });
                       },
                     ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: item.itemType == EstimateItemType.part
-                          ? AppColors.racingRed.withValues(alpha: 0.12)
-                          : AppColors.info.withValues(alpha: 0.12),
-                      borderRadius: AppSpacing.roundedSmall,
-                      border: Border.all(
-                        color: item.itemType == EstimateItemType.part
-                            ? AppColors.racingRed.withValues(alpha: 0.35)
-                            : AppColors.info.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Text(
-                      item.itemType.displayName.toUpperCase(),
-                      style: AppTypography.telemetrySmall(
-                        color: item.itemType == EstimateItemType.part
-                            ? AppColors.racingRed
-                            : AppColors.info,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: item.itemType == EstimateItemType.part
+                                    ? AppColors.racingRed.withValues(alpha: 0.12)
+                                    : AppColors.info.withValues(alpha: 0.12),
+                                borderRadius: AppSpacing.roundedSmall,
+                                border: Border.all(
+                                  color: item.itemType == EstimateItemType.part
+                                      ? AppColors.racingRed.withValues(alpha: 0.35)
+                                      : AppColors.info.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Text(
+                                item.itemType.displayName.toUpperCase(),
+                                style: AppTypography.telemetrySmall(
+                                  color: item.itemType == EstimateItemType.part
+                                      ? AppColors.racingRed
+                                      : AppColors.info,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (item.isOptional)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.warning.withValues(alpha: 0.15),
+                                  borderRadius: AppSpacing.roundedSmall,
+                                ),
+                                child: Text(
+                                  'OPTIONAL RECOMMENDATION',
+                                  style: AppTypography.telemetrySmall(
+                                    color: AppColors.warning,
+                                    fontWeight: FontWeight.w700,
+                                  ).copyWith(fontSize: 9),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
                         Text(
                           item.description,
                           style: AppTypography.labelLarge(
@@ -1076,23 +1119,6 @@ class _CustomerEstimateApprovalScreenState
                           '${item.quantity} × ${item.formattedUnitPrice}',
                           style: AppTypography.telemetrySmall(color: mutedColor),
                         ),
-                        if (item.isOptional) ...[
-                          const SizedBox(height: 4),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: AppColors.warning.withValues(alpha: 0.15),
-                              borderRadius: AppSpacing.roundedSmall,
-                            ),
-                            child: Text(
-                              'OPTIONAL RECOMMENDATION',
-                              style: AppTypography.telemetrySmall(
-                                color: AppColors.warning,
-                                fontWeight: FontWeight.w700,
-                              ).copyWith(fontSize: 9),
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -1147,6 +1173,21 @@ class _CustomerEstimateApprovalScreenState
     );
   }
 
+  String _resolveTaxPercentLabel(EstimateModel est) {
+    final taxable = est.subtotalCents - est.discountCents;
+    double pct = _workshopTaxPercent;
+    if (taxable > 0 && est.taxCents >= 0) {
+      final inferred = (est.taxCents * 100.0) / taxable;
+      if (est.taxCents > 0) {
+        pct = inferred;
+      }
+    }
+    if ((pct - pct.roundToDouble()).abs() < 0.05) {
+      return pct.round().toString();
+    }
+    return pct.toStringAsFixed(1);
+  }
+
   Widget _buildGrandTotalCard(
     BuildContext context,
     bool isDark,
@@ -1155,6 +1196,7 @@ class _CustomerEstimateApprovalScreenState
     Color borderColor,
   ) {
     final est = _estimate!;
+    final taxPctLabel = _resolveTaxPercentLabel(est);
     return PitCard(
       padding: const EdgeInsets.all(20),
       accentBorderTop: AppColors.racingRed,
@@ -1173,7 +1215,7 @@ class _CustomerEstimateApprovalScreenState
           ],
           const SizedBox(height: 8),
           _buildSummaryLine(
-            'PPN (11% TAX)',
+            'PPN ($taxPctLabel% TAX)',
             est.formattedTax,
             mutedColor,
             isDark ? AppColors.infoDark : AppColors.info,
@@ -1219,7 +1261,10 @@ class _CustomerEstimateApprovalScreenState
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: AppTypography.bodyMedium(color: labelColor)),
+        Expanded(
+          child: Text(label, style: AppTypography.bodyMedium(color: labelColor)),
+        ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: AppTypography.telemetryMedium(color: valueColor, fontWeight: FontWeight.w600),
@@ -1229,36 +1274,114 @@ class _CustomerEstimateApprovalScreenState
   }
 
   Widget _buildDecisionActionRow() {
-    return Row(
-      children: [
-        Expanded(
-          flex: 1,
-          child: OutlinedButton.icon(
-            key: const Key('btn_customer_reject_work'),
-            onPressed: _isLoading ? null : _handleRejectEstimate,
-            icon: const Icon(Icons.close, size: 20, color: AppColors.danger),
-            label: const Text('Decline Work'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(120, 52),
-              foregroundColor: AppColors.danger,
-              side: const BorderSide(color: AppColors.danger, width: 1.5),
+    final rejectBtn = OutlinedButton.icon(
+      key: const Key('btn_customer_reject_work'),
+      onPressed: _isLoading ? null : _handleRejectEstimate,
+      icon: const Icon(Icons.close, size: 20, color: AppColors.danger),
+      label: const Text('Decline Work'),
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(120, 52),
+        foregroundColor: AppColors.danger,
+        side: const BorderSide(color: AppColors.danger, width: 1.5),
+      ),
+    );
+
+    final approveBtn = ElevatedButton.icon(
+      key: const Key('btn_customer_approve_work'),
+      onPressed: _isLoading ? null : _handleApproveEstimate,
+      icon: const Icon(Icons.check_circle_outline, size: 22),
+      label: const Text('Authorize & Approve Estimate'),
+      style: ElevatedButton.styleFrom(
+        minimumSize: const Size(180, 52),
+        backgroundColor: AppColors.success,
+        foregroundColor: Colors.white,
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              approveBtn,
+              const SizedBox(height: 12),
+              rejectBtn,
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(flex: 1, child: rejectBtn),
+            const SizedBox(width: 16),
+            Expanded(flex: 2, child: approveBtn),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _RejectEstimateDialog extends StatefulWidget {
+  const _RejectEstimateDialog();
+
+  @override
+  State<_RejectEstimateDialog> createState() => _RejectEstimateDialogState();
+}
+
+class _RejectEstimateDialogState extends State<_RejectEstimateDialog> {
+  final _reasonController = TextEditingController();
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        'DECLINE WORK ESTIMATE',
+        style: AppTypography.headlineSmall(
+          color: AppColors.danger,
+        ).copyWith(fontWeight: FontWeight.w700),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Please specify the reason for declining this repair estimate so the service advisor can assist you:',
+            style: AppTypography.bodyMedium(),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('field_rejection_reason'),
+            controller: _reasonController,
+            maxLines: 3,
+            decoration: InputDecoration(
+              hintText: 'e.g. Total cost exceeds budget / vehicle needed immediately...',
+              border: OutlineInputBorder(borderRadius: AppSpacing.roundedSmall),
             ),
           ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+          child: const Text('Back'),
         ),
-        const SizedBox(width: 16),
-        Expanded(
-          flex: 2,
-          child: ElevatedButton.icon(
-            key: const Key('btn_customer_approve_work'),
-            onPressed: _isLoading ? null : _handleApproveEstimate,
-            icon: const Icon(Icons.check_circle_outline, size: 22),
-            label: const Text('Authorize & Approve Estimate'),
-            style: ElevatedButton.styleFrom(
-              minimumSize: const Size(180, 52),
-              backgroundColor: AppColors.success,
-              foregroundColor: Colors.white,
-            ),
+        ElevatedButton(
+          key: const Key('btn_confirm_dialog_reject'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.danger,
+            foregroundColor: Colors.white,
+            minimumSize: const Size(0, 44),
           ),
+          onPressed: () => Navigator.of(context).pop(_reasonController.text.trim()),
+          child: const Text('Decline Estimate'),
         ),
       ],
     );
