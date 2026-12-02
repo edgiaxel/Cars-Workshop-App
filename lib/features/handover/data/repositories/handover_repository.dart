@@ -117,6 +117,20 @@ class HandoverRepository implements IHandoverRepository {
     }
   }
 
+  Future<String?> _resolveAdminName(String adminId) async {
+    if (adminId.isEmpty) return null;
+    try {
+      final prof = await _client
+          .from('profiles')
+          .select('full_name')
+          .eq('id', adminId)
+          .maybeSingle();
+      return prof?['full_name'] as String?;
+    } catch (_) {
+      return null;
+    }
+  }
+
   @override
   Future<Result<VehicleHandoverModel?>> fetchHandoverByOrderId(
       String orderId) async {
@@ -126,8 +140,7 @@ class HandoverRepository implements IHandoverRepository {
           .select('''
             *,
             service_orders:service_order_id (order_number, vehicles:vehicle_id (license_plate, make, model)),
-            customers:customer_id (full_name, phone_number),
-            responsible_admin:responsible_admin_id (full_name)
+            customers:customer_id (full_name, phone_number)
           ''')
           .eq('service_order_id', orderId)
           .maybeSingle();
@@ -136,8 +149,15 @@ class HandoverRepository implements IHandoverRepository {
         return const Result.success(null);
       }
 
+      final data = Map<String, dynamic>.from(response);
+      final resolvedAdminId = data['responsible_admin_id'] as String? ?? '';
+      final adminName = await _resolveAdminName(resolvedAdminId);
+      if (adminName != null) {
+        data['admin_name'] = adminName;
+      }
+
       return Result.success(
-        VehicleHandoverModel.fromJson(response),
+        VehicleHandoverModel.fromJson(data),
       );
     } on sb.PostgrestException catch (e) {
       return Result.failure(
@@ -183,26 +203,56 @@ class HandoverRepository implements IHandoverRepository {
 
       // Ensure customer confirmation flag is persisted if false
       if (!customerConfirmed) {
-        await _client
-            .from('vehicle_handovers')
-            .update({'customer_confirmed': false})
-            .eq('id', handoverId);
+        try {
+          await _client
+              .from('vehicle_handovers')
+              .update({'customer_confirmed': false})
+              .eq('id', handoverId);
+        } catch (_) {
+          // Non-fatal if secondary update fails after RPC closed order.
+        }
       }
 
-      // Fetch the created record
-      final fetchRes = await _client
-          .from('vehicle_handovers')
-          .select('''
-            *,
-            service_orders:service_order_id (order_number, vehicles:vehicle_id (license_plate, make, model)),
-            customers:customer_id (full_name, phone_number),
-            responsible_admin:responsible_admin_id (full_name)
-          ''')
-          .eq('id', handoverId)
-          .single();
+      // Fetch the created handover row cleanly by ID without fragile alias joins
+      Map<String, dynamic>? rowData;
+      try {
+        final fetchRes = await _client
+            .from('vehicle_handovers')
+            .select('*')
+            .eq('id', handoverId)
+            .maybeSingle();
+        if (fetchRes != null) {
+          rowData = Map<String, dynamic>.from(fetchRes);
+        }
+      } catch (_) {
+        // Fallback defensively if read-back encounters transient PostgREST issue
+      }
 
+      if (rowData != null) {
+        final resolvedAdminId =
+            (rowData['responsible_admin_id'] as String?) ?? adminId;
+        final adminName = await _resolveAdminName(resolvedAdminId);
+        if (adminName != null) {
+          rowData['admin_name'] = adminName;
+        }
+        return Result.success(VehicleHandoverModel.fromJson(rowData));
+      }
+
+      final now = DateTime.now();
       return Result.success(
-        VehicleHandoverModel.fromJson(fetchRes),
+        VehicleHandoverModel(
+          id: handoverId,
+          serviceOrderId: serviceOrderId,
+          customerId: '',
+          responsibleAdminId: adminId,
+          handoverTimestamp: now,
+          customerConfirmed: customerConfirmed,
+          paymentOverrideReason: paymentOverrideReason,
+          checklist: checklist,
+          notes: notes,
+          createdAt: now,
+          adminName: await _resolveAdminName(adminId),
+        ),
       );
     } on sb.PostgrestException catch (e) {
       return Result.failure(

@@ -32,18 +32,24 @@ class CustomerTrackingScreen extends ConsumerStatefulWidget {
 class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen> {
   bool _isLoading = true;
   CustomerTrackingSummary _summary = const CustomerTrackingSummary(hasActiveOrder: false);
+  List<CustomerServiceOrderHistoryItem> _allOrders = [];
+  String? _selectedOrderId;
   String? _errorMessage;
 
   @override
   void initState() {
     super.initState();
+    _selectedOrderId = widget.serviceOrderId;
     _loadTrackingData();
   }
 
-  Future<void> _loadTrackingData() async {
+  Future<void> _loadTrackingData({String? overrideOrderId}) async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
+      if (overrideOrderId != null) {
+        _selectedOrderId = overrideOrderId;
+      }
     });
 
     try {
@@ -51,13 +57,23 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
       final customerId = await repo.getCurrentCustomerId();
 
       if (customerId != null) {
-        final summary = await repo.fetchTrackingSummary(
-          customerId: customerId,
-          orderId: widget.serviceOrderId,
-        );
+        final targetOrderId =
+            overrideOrderId ?? _selectedOrderId ?? widget.serviceOrderId;
+        final results = await Future.wait([
+          repo.fetchTrackingSummary(
+            customerId: customerId,
+            orderId: targetOrderId,
+          ),
+          repo.fetchCustomerServiceHistory(customerId),
+        ]);
+        final summary = results[0] as CustomerTrackingSummary;
+        final history = results[1] as List<CustomerServiceOrderHistoryItem>;
+
         if (mounted) {
           setState(() {
             _summary = summary;
+            _allOrders = history;
+            _selectedOrderId = summary.orderId ?? targetOrderId;
             _isLoading = false;
           });
         }
@@ -65,6 +81,7 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
         if (mounted) {
           setState(() {
             _summary = const CustomerTrackingSummary(hasActiveOrder: false);
+            _allOrders = [];
             _isLoading = false;
           });
         }
@@ -141,48 +158,273 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                     ),
                   ),
                 )
-              : !_summary.hasActiveOrder
-                  ? _buildNoActiveOrderState(context, textColor, subtextColor)
-                  : RefreshIndicator(
-                      onRefresh: _loadTrackingData,
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // 1. Vehicle Telemetry Header Card
-                            _buildVehicleHeaderCard(context, isDark, textColor, subtextColor, borderColor),
+              : RefreshIndicator(
+                  onRefresh: () => _loadTrackingData(overrideOrderId: _selectedOrderId),
+                  child: SingleChildScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (_allOrders.length > 1) ...[
+                          _buildMultiOrderSelector(isDark, textColor, subtextColor, borderColor),
+                          const SizedBox(height: 16),
+                        ],
+                        if (!_summary.hasActiveOrder)
+                          _buildNoActiveOrderState(context, textColor, subtextColor)
+                        else ...[
+                          // 1. Vehicle Telemetry Header Card
+                          _buildVehicleHeaderCard(context, isDark, textColor, subtextColor, borderColor),
+                          const SizedBox(height: 16),
+
+                          // 2. 8-Stage Workshop Lifecycle Stepper
+                          _buildLifecycleStepperCard(context, isDark, textColor, subtextColor, borderColor),
+                          const SizedBox(height: 16),
+
+                          // 3. Quick Action Cards (Estimate Approval or Invoicing)
+                          if (_summary.invoiceId != null || _summary.currentStageIndex >= 6) ...[
+                            _buildInvoiceActionCard(context, isDark, textColor, subtextColor),
                             const SizedBox(height: 16),
-
-                            // 2. 8-Stage Workshop Lifecycle Stepper
-                            _buildLifecycleStepperCard(context, isDark, textColor, subtextColor, borderColor),
-                            const SizedBox(height: 16),
-
-                            // 3. Quick Action Cards (Estimate Approval or Invoicing)
-                            if (_summary.invoiceId != null || _summary.currentStageIndex >= 6) ...[
-                              _buildInvoiceActionCard(context, isDark, textColor, subtextColor),
-                              const SizedBox(height: 16),
-                            ],
-
-                            if (_summary.currentStageIndex == 3 || _summary.status == 'estimate_pending') ...[
-                              _buildEstimateActionCard(context, isDark, textColor, subtextColor),
-                              const SizedBox(height: 16),
-                            ],
-
-                            // 4. Operations in Progress
-                            if (_summary.tasks.isNotEmpty) ...[
-                              _buildTasksCard(context, isDark, textColor, subtextColor),
-                              const SizedBox(height: 16),
-                            ],
-
-                            // 5. Customer Visible Findings
-                            if (_summary.findings.isNotEmpty) ...[
-                              _buildFindingsCard(context, isDark, textColor, subtextColor),
-                            ],
                           ],
+
+                          if (_summary.currentStageIndex == 3 || _summary.status == 'estimate_pending') ...[
+                            _buildEstimateActionCard(context, isDark, textColor, subtextColor),
+                            const SizedBox(height: 16),
+                          ],
+
+                          // 4. Operations in Progress
+                          if (_summary.tasks.isNotEmpty) ...[
+                            _buildTasksCard(context, isDark, textColor, subtextColor),
+                            const SizedBox(height: 16),
+                          ],
+
+                          // 5. Customer Visible Findings
+                          if (_summary.findings.isNotEmpty) ...[
+                            _buildFindingsCard(context, isDark, textColor, subtextColor),
+                            const SizedBox(height: 16),
+                          ],
+                        ],
+                        const SizedBox(height: 8),
+                        _buildCompletedServiceHistorySection(
+                          context,
+                          isDark,
+                          textColor,
+                          subtextColor,
+                          borderColor,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+    );
+  }
+
+  Widget _buildMultiOrderSelector(
+    bool isDark,
+    Color textColor,
+    Color subtextColor,
+    Color borderColor,
+  ) {
+    return PitCard(
+      key: const Key('tracking_multi_order_selector'),
+      padding: AppSpacing.p16,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.swap_horiz, size: 18, color: AppColors.accentRed),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'SELECT SERVICE ORDER TO INSPECT (${_allOrders.length})',
+                  style: AppTypography.telemetrySmall(
+                    color: textColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _allOrders.map((order) {
+              final isSelected = (_selectedOrderId ?? _summary.orderId) == order.id;
+              return ChoiceChip(
+                key: Key('tracking_order_chip_${order.id}'),
+                selected: isSelected,
+                label: Text(
+                  '${order.orderNumber} (${order.licensePlate ?? '-'}) - ${order.statusLabel}',
+                  style: AppTypography.labelSmall(
+                    color: isSelected ? Colors.white : textColor,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                selectedColor: AppColors.accentRed,
+                onSelected: (_) => _loadTrackingData(overrideOrderId: order.id),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompletedServiceHistorySection(
+    BuildContext context,
+    bool isDark,
+    Color textColor,
+    Color subtextColor,
+    Color borderColor,
+  ) {
+    final completedOrders =
+        _allOrders.where((order) => order.isCompletedOrClosed).toList();
+
+    return PitCard(
+      key: const Key('completed_service_history_section'),
+      padding: AppSpacing.p16,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.history, size: 20, color: AppColors.accentRed),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'COMPLETED SERVICE HISTORY',
+                  style: AppTypography.labelLarge(
+                    color: textColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              StatusBadge(
+                label: '${completedOrders.length} ORDERS',
+                type: completedOrders.isNotEmpty
+                    ? StatusBadgeType.success
+                    : StatusBadgeType.neutral,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (completedOrders.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                'No completed or handed over service orders in your history yet.',
+                style: AppTypography.bodySmall(color: subtextColor),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: completedOrders.length,
+              separatorBuilder: (_, _) => Divider(height: 20, color: borderColor),
+              itemBuilder: (context, index) {
+                final order = completedOrders[index];
+                final dateStr =
+                    order.updatedAt.toLocal().toIso8601String().split('T').first;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          order.orderNumber,
+                          style: AppTypography.labelLarge(
+                            color: textColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (order.licensePlate != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? AppColors.surfaceElevatedDark
+                                  : AppColors.surfaceElevatedLight,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Text(
+                              order.licensePlate!,
+                              style: AppTypography.telemetrySmall(
+                                color: textColor,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        StatusBadge(
+                          label: order.isClosed ? 'CLOSED' : 'COMPLETED',
+                          type: order.isClosed
+                              ? StatusBadgeType.success
+                              : StatusBadgeType.info,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${order.vehicleLabel} • Date: $dateStr',
+                      style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                    if (order.hasInvoice) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Invoice: ${order.invoiceNumber} • ${CurrencyFormatter.formatIdr(order.totalAmountCents)}',
+                        style: AppTypography.telemetrySmall(
+                          color: order.isPaid
+                              ? AppColors.success
+                              : AppColors.warning,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
+                    ],
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: Key('btn_history_inspect_${order.id}'),
+                          onPressed: () =>
+                              _loadTrackingData(overrideOrderId: order.id),
+                          icon: const Icon(Icons.timeline, size: 16),
+                          label: const Text('INSPECT PROGRESS'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 44),
+                          ),
+                        ),
+                        ElevatedButton.icon(
+                          key: Key('btn_history_view_invoice_${order.id}'),
+                          onPressed: () =>
+                              context.go(RoutePaths.customerInvoices),
+                          icon: const Icon(Icons.receipt_long, size: 16),
+                          label: const Text('VIEW INVOICE'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.graphitePrimary,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(0, 44),
+                          ),
+                        ),
+                      ],
                     ),
+                  ],
+                );
+              },
+            ),
+        ],
+      ),
     );
   }
 
@@ -221,6 +463,7 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.accentRed,
                 foregroundColor: Colors.white,
+                minimumSize: const Size(0, 48),
                 padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                 shape: RoundedRectangleBorder(borderRadius: AppSpacing.roundedMedium),
               ),
@@ -249,6 +492,7 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
                 padding: const EdgeInsets.all(10),
@@ -264,12 +508,28 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '$make $model',
-                      style: AppTypography.headlineSmall(color: textColor),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '$make $model',
+                          style: AppTypography.headlineSmall(color: textColor),
+                        ),
+                        StatusBadge(
+                          label: (_summary.status ?? 'in_progress').toUpperCase(),
+                          type: _summary.status == 'completed' || _summary.status == 'closed'
+                              ? StatusBadgeType.success
+                              : StatusBadgeType.inProgress,
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    Row(
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -286,7 +546,6 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         Text(
                           'Order: $orderNum',
                           style: AppTypography.bodySmall(color: subtextColor),
@@ -295,12 +554,6 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                     ),
                   ],
                 ),
-              ),
-              StatusBadge(
-                label: (_summary.status ?? 'in_progress').toUpperCase(),
-                type: _summary.status == 'completed' || _summary.status == 'closed'
-                    ? StatusBadgeType.success
-                    : StatusBadgeType.inProgress,
               ),
             ],
           ),
@@ -312,9 +565,11 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
               children: [
                 Icon(Icons.speed, size: 16, color: subtextColor),
                 const SizedBox(width: 6),
-                Text(
-                  'Recorded Odometer: ${_summary.mileageKm} KM',
-                  style: AppTypography.telemetrySmall(color: subtextColor),
+                Expanded(
+                  child: Text(
+                    'Recorded Odometer: ${_summary.mileageKm} KM',
+                    style: AppTypography.telemetrySmall(color: subtextColor),
+                  ),
                 ),
               ],
             ),
@@ -339,10 +594,13 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Service Workflow Progress',
-                style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
+              Expanded(
+                child: Text(
+                  'Service Workflow Progress',
+                  style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
+                ),
               ),
+              const SizedBox(width: 8),
               Text(
                 'Stage ${_summary.currentStageIndex + 1} of 8',
                 style: AppTypography.telemetrySmall(color: AppColors.accentRed),
@@ -504,6 +762,7 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
             style: ElevatedButton.styleFrom(
               backgroundColor: isPaid ? AppColors.graphitePrimary : AppColors.accentRed,
               foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
             ),
             child: Text(isPaid ? 'View Receipt' : 'Pay Now'),
           ),
@@ -554,6 +813,7 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.accentRed,
               foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
             ),
             child: const Text('Review'),
           ),
@@ -668,10 +928,13 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                finding.itemName,
-                                style: AppTypography.labelLarge(color: textColor),
+                              Expanded(
+                                child: Text(
+                                  finding.itemName,
+                                  style: AppTypography.labelLarge(color: textColor),
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               Text(
                                 finding.category.toUpperCase(),
                                 style: AppTypography.telemetrySmall(color: subtextColor),

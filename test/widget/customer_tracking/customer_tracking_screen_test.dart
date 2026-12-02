@@ -18,9 +18,16 @@ class FakeAuthNotifier extends AuthNotifier {
 }
 
 class FakeCustomerTrackingRepository extends CustomerTrackingRepository {
-  FakeCustomerTrackingRepository(this._summary);
+  FakeCustomerTrackingRepository(
+    this._summary, {
+    this.historyOrders = const [],
+    this.summariesByOrderId = const {},
+  });
 
   final CustomerTrackingSummary _summary;
+  final List<CustomerServiceOrderHistoryItem> historyOrders;
+  final Map<String, CustomerTrackingSummary> summariesByOrderId;
+  String? lastFetchedOrderId;
 
   @override
   Future<String?> getCurrentCustomerId() async => 'cust-101';
@@ -30,7 +37,18 @@ class FakeCustomerTrackingRepository extends CustomerTrackingRepository {
     required String customerId,
     String? orderId,
   }) async {
+    lastFetchedOrderId = orderId;
+    if (orderId != null && summariesByOrderId.containsKey(orderId)) {
+      return summariesByOrderId[orderId]!;
+    }
     return _summary;
+  }
+
+  @override
+  Future<List<CustomerServiceOrderHistoryItem>> fetchCustomerServiceHistory(
+    String customerId,
+  ) async {
+    return historyOrders;
   }
 }
 
@@ -133,5 +151,94 @@ void main() {
     expect(find.text('Front Brake Pads'), findsOneWidget);
     expect(find.text('Invoice Ready for Payment'), findsOneWidget);
     expect(find.text('Pay Now'), findsOneWidget);
+    expect(find.byKey(const Key('completed_service_history_section')), findsOneWidget);
+  });
+
+  testWidgets('CustomerTrackingScreen renders multi-order selector and COMPLETED SERVICE HISTORY even without active order on 375px',
+      (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final history = [
+      CustomerServiceOrderHistoryItem(
+        id: 'so-closed-1',
+        orderNumber: 'SO-20261120-0001',
+        status: 'closed',
+        odometer: 15000,
+        createdAt: DateTime(2026, 11, 20),
+        updatedAt: DateTime(2026, 11, 20),
+        vehicleMake: 'Toyota',
+        vehicleModel: 'GR Yaris',
+        licensePlate: 'B 1234 TOY',
+        invoiceId: 'inv-closed-1',
+        invoiceNumber: 'INV-20261120-0001',
+        invoiceStatus: 'paid',
+        totalAmountCents: 150000000,
+        amountPaidCents: 150000000,
+        outstandingBalanceCents: 0,
+      ),
+      CustomerServiceOrderHistoryItem(
+        id: 'so-closed-2',
+        orderNumber: 'SO-20261110-0002',
+        status: 'completed',
+        odometer: 14000,
+        createdAt: DateTime(2026, 11, 10),
+        updatedAt: DateTime(2026, 11, 10),
+        vehicleMake: 'Honda',
+        vehicleModel: 'Civic RS',
+        licensePlate: 'B 777 HON',
+      ),
+    ];
+
+    final secondSummary = CustomerTrackingSummary(
+      hasActiveOrder: true,
+      orderId: 'so-closed-2',
+      orderNumber: 'SO-20261110-0002',
+      status: 'completed',
+      currentStageIndex: 6,
+      vehicleMake: 'Honda',
+      vehicleModel: 'Civic RS',
+      licensePlate: 'B 777 HON',
+    );
+
+    final fakeRepo = FakeCustomerTrackingRepository(
+      const CustomerTrackingSummary(hasActiveOrder: false),
+      historyOrders: history,
+      summariesByOrderId: {'so-closed-2': secondSummary},
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authNotifierProvider.overrideWith(
+            () => FakeAuthNotifier(const AuthAuthenticated(testProfile)),
+          ),
+          customerTrackingRepositoryProvider.overrideWithValue(fakeRepo),
+        ],
+        child: const MaterialApp(
+          home: CustomerTrackingScreen(),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('tracking_multi_order_selector')), findsOneWidget);
+    expect(find.text('No Vehicle Currently in Service'), findsOneWidget);
+    expect(find.text('COMPLETED SERVICE HISTORY'), findsOneWidget);
+    expect(find.text('SO-20261120-0001'), findsOneWidget);
+    expect(find.text('SO-20261110-0002'), findsOneWidget);
+    expect(find.byKey(const Key('btn_history_view_invoice_so-closed-1')), findsOneWidget);
+
+    // Inspect second order
+    final inspectBtn = find.byKey(const Key('btn_history_inspect_so-closed-2'));
+    await tester.ensureVisible(inspectBtn);
+    await tester.tap(inspectBtn);
+    await tester.pumpAndSettle();
+
+    expect(fakeRepo.lastFetchedOrderId, 'so-closed-2');
+    expect(find.text('Honda Civic RS'), findsOneWidget);
   });
 }

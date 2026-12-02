@@ -25,12 +25,20 @@ class FakeReportsRepository extends ReportsRepository {
 
   final WorkshopDailyMetrics daily;
   final WorkshopMonthlyMetrics monthly;
+  DateTime? lastRequestedDailyDate;
+  DateTime? lastRequestedMonthlyDate;
 
   @override
-  Future<WorkshopDailyMetrics> fetchDailyMetrics([DateTime? date]) async => daily;
+  Future<WorkshopDailyMetrics> fetchDailyMetrics([DateTime? date]) async {
+    lastRequestedDailyDate = date;
+    return daily;
+  }
 
   @override
-  Future<WorkshopMonthlyMetrics> fetchMonthlyMetrics([DateTime? month]) async => monthly;
+  Future<WorkshopMonthlyMetrics> fetchMonthlyMetrics([DateTime? month]) async {
+    lastRequestedMonthlyDate = month;
+    return monthly;
+  }
 }
 
 void main() {
@@ -49,6 +57,19 @@ void main() {
     bayOccupancyRate: 20.0,
     settledRevenueCents: 150000,
     outstandingReceivablesCents: 25000,
+    completedOrders: const [
+      CompletedOrderSummary(
+        id: 'so-daily-1',
+        orderNumber: 'SO-20261124-0001',
+        status: 'closed',
+        licensePlate: 'B 1234 PIT',
+        vehicleLabel: 'Honda Civic',
+        customerName: 'Axel Zeed',
+        invoiceNumber: 'INV-20261124-0001',
+        totalAmountCents: 150000,
+        amountPaidCents: 150000,
+      ),
+    ],
   );
 
   final sampleMonthly = WorkshopMonthlyMetrics(
@@ -75,11 +96,24 @@ void main() {
         totalIncentiveCents: 75000,
       ),
     ],
+    completedOrders: const [
+      CompletedOrderSummary(
+        id: 'so-monthly-1',
+        orderNumber: 'SO-20261124-0002',
+        status: 'completed',
+        licensePlate: 'B 9999 PIT',
+        vehicleLabel: 'Toyota GR Yaris',
+        customerName: 'Carlos Sainz',
+        invoiceNumber: null,
+        totalAmountCents: 0,
+        amountPaidCents: 0,
+      ),
+    ],
   );
 
-  testWidgets('AdminReportsScreen renders daily telemetry metrics and handles tab switching',
+  testWidgets('AdminReportsScreen renders daily telemetry metrics, completed orders, date/month switchers, and handles tab switching',
       (tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(1280, 1000);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -120,6 +154,17 @@ void main() {
     expect(find.text('1 Bays Engaged'), findsOneWidget);
     expect(find.text('4 Bays Available'), findsOneWidget);
 
+    // Verify Daily Completed Orders & Date Switcher
+    expect(find.byKey(const Key('daily_completed_orders_section')), findsOneWidget);
+    expect(find.text('COMPLETED & HANDED OVER ORDERS'), findsOneWidget);
+    expect(find.text('SO-20261124-0001'), findsOneWidget);
+    expect(find.text('B 1234 PIT'), findsOneWidget);
+    expect(find.text('Invoice: INV-20261124-0001'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('btn_daily_prev_day')));
+    await tester.pumpAndSettle();
+    expect(fakeRepo.lastRequestedDailyDate, isNotNull);
+
     // Switch to Monthly tab
     await tester.tap(find.byKey(const Key('tab_monthly_reports')));
     await tester.pumpAndSettle();
@@ -141,5 +186,68 @@ void main() {
     expect(find.text('Lewis Hamilton'), findsOneWidget);
     expect(find.text('8 operations completed'), findsOneWidget);
     expect(find.text('Rp 750'), findsOneWidget);
+
+    // Verify Monthly Completed Orders & Month Switcher
+    final monthlyCompletedFinder =
+        find.byKey(const Key('monthly_completed_orders_section'));
+    await tester.ensureVisible(monthlyCompletedFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('SO-20261124-0002'), findsOneWidget);
+    expect(find.text('B 9999 PIT'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('btn_monthly_prev_month')));
+    await tester.tap(find.byKey(const Key('btn_monthly_prev_month')));
+    await tester.pumpAndSettle();
+    expect(fakeRepo.lastRequestedMonthlyDate, isNotNull);
+  });
+
+  testWidgets('AdminReportsScreen renders cleanly at 375px mobile width', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fakeRepo = FakeReportsRepository(
+      daily: WorkshopDailyMetrics(
+        reportDate: DateTime(2026, 12, 1),
+        activeOrdersCount: 1,
+        completedTodayCount: 0,
+        totalBays: 5,
+        baysOccupied: 1,
+        bayOccupancyRate: 20.0,
+        settledRevenueCents: 0,
+        outstandingReceivablesCents: 0,
+      ),
+      monthly: sampleMonthly,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authNotifierProvider.overrideWith(
+            () => FakeAuthNotifier(const AuthAuthenticated(adminProfile)),
+          ),
+          reportsRepositoryProvider.overrideWithValue(fakeRepo),
+        ],
+        child: const MaterialApp(
+          home: AdminReportsScreen(),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    final emptyMsgFinder =
+        find.textContaining('No completed or handed over service orders');
+    await tester.scrollUntilVisible(
+      emptyMsgFinder,
+      200.0,
+      scrollable: find
+          .descendant(
+            of: find.byType(RefreshIndicator),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(emptyMsgFinder, findsOneWidget);
   });
 }

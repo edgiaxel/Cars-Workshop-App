@@ -1,3 +1,63 @@
+class CompletedOrderSummary {
+  const CompletedOrderSummary({
+    required this.id,
+    required this.orderNumber,
+    required this.status,
+    required this.licensePlate,
+    required this.vehicleLabel,
+    required this.customerName,
+    this.invoiceNumber,
+    required this.totalAmountCents,
+    required this.amountPaidCents,
+    this.updatedAt,
+  });
+
+  factory CompletedOrderSummary.fromJson(Map<String, dynamic> json) {
+    final updatedRaw = json['updated_at'];
+    return CompletedOrderSummary(
+      id: json['id'] as String? ?? '',
+      orderNumber: json['order_number'] as String? ?? '-',
+      status: json['status'] as String? ?? 'completed',
+      licensePlate: json['license_plate'] as String? ?? '-',
+      vehicleLabel: json['vehicle_label'] as String? ?? '-',
+      customerName: json['customer_name'] as String? ?? '-',
+      invoiceNumber: json['invoice_number'] as String?,
+      totalAmountCents: (json['total_amount_cents'] as num?)?.toInt() ?? 0,
+      amountPaidCents: (json['amount_paid_cents'] as num?)?.toInt() ?? 0,
+      updatedAt: updatedRaw != null
+          ? DateTime.tryParse(updatedRaw.toString())
+          : null,
+    );
+  }
+
+  final String id;
+  final String orderNumber;
+  final String status;
+  final String licensePlate;
+  final String vehicleLabel;
+  final String customerName;
+  final String? invoiceNumber;
+  final int totalAmountCents;
+  final int amountPaidCents;
+  final DateTime? updatedAt;
+
+  bool get isClosed => status == 'closed';
+  bool get hasInvoice => invoiceNumber != null && invoiceNumber!.isNotEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'order_number': orderNumber,
+        'status': status,
+        'license_plate': licensePlate,
+        'vehicle_label': vehicleLabel,
+        'customer_name': customerName,
+        'invoice_number': invoiceNumber,
+        'total_amount_cents': totalAmountCents,
+        'amount_paid_cents': amountPaidCents,
+        if (updatedAt != null) 'updated_at': updatedAt!.toIso8601String(),
+      };
+}
+
 class WorkshopDailyMetrics {
   const WorkshopDailyMetrics({
     required this.reportDate,
@@ -8,9 +68,11 @@ class WorkshopDailyMetrics {
     required this.bayOccupancyRate,
     required this.settledRevenueCents,
     required this.outstandingReceivablesCents,
+    this.completedOrders = const [],
   });
 
   factory WorkshopDailyMetrics.fromJson(Map<String, dynamic> json) {
+    final completedRaw = json['completed_orders'] as List<dynamic>? ?? [];
     return WorkshopDailyMetrics(
       reportDate: json['report_date'] != null
           ? DateTime.parse(json['report_date'].toString())
@@ -23,6 +85,10 @@ class WorkshopDailyMetrics {
       settledRevenueCents: (json['settled_revenue_cents'] as num?)?.toInt() ?? 0,
       outstandingReceivablesCents:
           (json['outstanding_receivables_cents'] as num?)?.toInt() ?? 0,
+      completedOrders: completedRaw
+          .whereType<Map>()
+          .map((e) => CompletedOrderSummary.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
     );
   }
 
@@ -34,6 +100,7 @@ class WorkshopDailyMetrics {
   final double bayOccupancyRate;
   final int settledRevenueCents;
   final int outstandingReceivablesCents;
+  final List<CompletedOrderSummary> completedOrders;
 
   double get settledRevenue => settledRevenueCents / 100.0;
   double get outstandingReceivables => outstandingReceivablesCents / 100.0;
@@ -47,6 +114,7 @@ class WorkshopDailyMetrics {
         'bay_occupancy_rate': bayOccupancyRate,
         'settled_revenue_cents': settledRevenueCents,
         'outstanding_receivables_cents': outstandingReceivablesCents,
+        'completed_orders': completedOrders.map((e) => e.toJson()).toList(),
       };
 }
 
@@ -125,11 +193,13 @@ class WorkshopMonthlyMetrics {
     required this.grossMarginCents,
     this.topConsumedParts = const [],
     this.mechanicWorkload = const [],
+    this.completedOrders = const [],
   });
 
   factory WorkshopMonthlyMetrics.fromJson(Map<String, dynamic> json) {
     final topPartsRaw = json['top_consumed_parts'] as List<dynamic>? ?? [];
     final workloadRaw = json['mechanic_workload'] as List<dynamic>? ?? [];
+    final completedRaw = json['completed_orders'] as List<dynamic>? ?? [];
 
     return WorkshopMonthlyMetrics(
       monthStart: json['month_start'] != null
@@ -144,12 +214,16 @@ class WorkshopMonthlyMetrics {
       laborRevenueCents: (json['labor_revenue_cents'] as num?)?.toInt() ?? 0,
       grossMarginCents: (json['gross_margin_cents'] as num?)?.toInt() ?? 0,
       topConsumedParts: topPartsRaw
-          .whereType<Map<String, dynamic>>()
-          .map((e) => TopPartMetric.fromJson(e))
+          .whereType<Map>()
+          .map((e) => TopPartMetric.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
       mechanicWorkload: workloadRaw
-          .whereType<Map<String, dynamic>>()
-          .map((e) => MechanicWorkloadMetric.fromJson(e))
+          .whereType<Map>()
+          .map((e) => MechanicWorkloadMetric.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      completedOrders: completedRaw
+          .whereType<Map>()
+          .map((e) => CompletedOrderSummary.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
     );
   }
@@ -163,6 +237,7 @@ class WorkshopMonthlyMetrics {
   final int grossMarginCents;
   final List<TopPartMetric> topConsumedParts;
   final List<MechanicWorkloadMetric> mechanicWorkload;
+  final List<CompletedOrderSummary> completedOrders;
 
   double get grossRevenue => grossRevenueCents / 100.0;
   double get partsCogs => partsCogsCents / 100.0;
@@ -184,5 +259,6 @@ class WorkshopMonthlyMetrics {
         'gross_margin_cents': grossMarginCents,
         'top_consumed_parts': topConsumedParts.map((e) => e.toJson()).toList(),
         'mechanic_workload': mechanicWorkload.map((e) => e.toJson()).toList(),
+        'completed_orders': completedOrders.map((e) => e.toJson()).toList(),
       };
 }

@@ -13,9 +13,14 @@ class ReportsRepository {
 
   SupabaseClient get _supabase => client ?? Supabase.instance.client;
 
+  DateTime _jakartaToday() {
+    final wib = DateTime.now().toUtc().add(const Duration(hours: 7));
+    return DateTime(wib.year, wib.month, wib.day);
+  }
+
   /// Fetches daily workshop analytics via RPC `get_workshop_daily_metrics`
   Future<WorkshopDailyMetrics> fetchDailyMetrics([DateTime? date]) async {
-    final reportDate = date ?? DateTime.now();
+    final reportDate = date ?? _jakartaToday();
     final formattedDate =
         '${reportDate.year.toString().padLeft(4, '0')}-${reportDate.month.toString().padLeft(2, '0')}-${reportDate.day.toString().padLeft(2, '0')}';
 
@@ -32,7 +37,7 @@ class ReportsRepository {
 
   /// Fetches monthly workshop financial & operational metrics via RPC `get_workshop_monthly_metrics`
   Future<WorkshopMonthlyMetrics> fetchMonthlyMetrics([DateTime? month]) async {
-    final targetMonth = month ?? DateTime.now();
+    final targetMonth = month ?? _jakartaToday();
     final formattedMonth =
         '${targetMonth.year.toString().padLeft(4, '0')}-${targetMonth.month.toString().padLeft(2, '0')}-01';
 

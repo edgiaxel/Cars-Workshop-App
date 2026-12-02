@@ -9,21 +9,63 @@ class CustomerTrackingRepository {
 
   SupabaseClient get _supabase => client ?? Supabase.instance.client;
 
-  /// Fetch customer profile ID for current auth session.
+  /// Fetch customer profile ID for current auth session (self-heals missing row).
   Future<String?> getCurrentCustomerId() async {
     try {
       final user = _supabase.auth.currentUser;
       if (user == null) return null;
 
-      final res = await _supabase
+      var res = await _supabase
           .from('customers')
           .select('id')
           .eq('profile_id', user.id)
           .maybeSingle();
 
+      if (res == null) {
+        try {
+          await _supabase.rpc('ensure_customer_record');
+          res = await _supabase
+              .from('customers')
+              .select('id')
+              .eq('profile_id', user.id)
+              .maybeSingle();
+        } catch (_) {}
+      }
+
       return res?['id'] as String?;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Fetch all non-cancelled service orders for the customer (active + completed/closed)
+  /// with vehicle info and latest non-cancelled invoice.
+  Future<List<CustomerServiceOrderHistoryItem>> fetchCustomerServiceHistory(
+    String customerId,
+  ) async {
+    try {
+      final res = await _supabase
+          .from('service_orders')
+          .select(
+            'id, order_number, status, odometer, customer_complaint, assigned_bay, created_at, updated_at, '
+            'vehicles(make, model, year, license_plate), '
+            'invoices(id, invoice_number, status, total_amount_cents, amount_paid_cents, outstanding_balance_cents, created_at)',
+          )
+          .eq('customer_id', customerId)
+          .neq('status', 'cancelled')
+          .order('created_at', ascending: false);
+
+      final rows = res as List<dynamic>;
+      return rows
+          .whereType<Map>()
+          .map(
+            (row) => CustomerServiceOrderHistoryItem.fromJson(
+              Map<String, dynamic>.from(row),
+            ),
+          )
+          .toList();
+    } catch (_) {
+      return [];
     }
   }
 

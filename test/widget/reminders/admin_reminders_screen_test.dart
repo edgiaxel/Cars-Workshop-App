@@ -22,6 +22,11 @@ class FakeAdminReminderRepository extends ReminderRepository {
   FakeAdminReminderRepository({required this.reminders});
 
   final List<MaintenanceReminder> reminders;
+  bool createCalled = false;
+  String? lastCreatedTitle;
+  String? lastCreatedType;
+  bool generateCalled = false;
+  String? lastGeneratedOrderId;
 
   @override
   Future<List<MaintenanceReminder>> fetchAdminReminders({String? status}) async {
@@ -31,6 +36,80 @@ class FakeAdminReminderRepository extends ReminderRepository {
 
   @override
   Future<int> processDueReminders() async => 2;
+
+  @override
+  Future<List<ReminderCustomerOption>> fetchCustomersWithVehicles() async {
+    return const [
+      ReminderCustomerOption(
+        id: 'cust-1',
+        fullName: 'Axel Zeed',
+        phoneNumber: '+6281111111',
+        vehicles: [
+          ReminderVehicleOption(
+            id: 'veh-1',
+            make: 'Toyota',
+            model: 'GR Yaris',
+            licensePlate: 'B 1234 TOY',
+            mileageKm: 12000,
+          ),
+        ],
+      ),
+    ];
+  }
+
+  @override
+  Future<MaintenanceReminder> createMaintenanceReminder({
+    required String customerId,
+    required String vehicleId,
+    required String reminderType,
+    required String title,
+    DateTime? dueDate,
+    int? dueMileage,
+    String? notes,
+    String? serviceOrderId,
+  }) async {
+    createCalled = true;
+    lastCreatedTitle = title;
+    lastCreatedType = reminderType;
+    final created = MaintenanceReminder(
+      id: 'rem-created-1',
+      customerId: customerId,
+      vehicleId: vehicleId,
+      reminderType: reminderType,
+      title: title,
+      description: notes,
+      dueDate: dueDate,
+      dueOdometerKm: dueMileage,
+      vehicleMake: 'Toyota',
+      vehicleModel: 'GR Yaris',
+      licensePlate: 'B 1234 TOY',
+      customerName: 'Axel Zeed',
+      status: 'pending',
+    );
+    reminders.insert(0, created);
+    return created;
+  }
+
+  @override
+  Future<List<ReminderOrderOption>> fetchCompletedOrdersForReminders() async {
+    return const [
+      ReminderOrderOption(
+        id: 'so-done-1',
+        orderNumber: 'SO-20261201-0001',
+        status: 'closed',
+        customerName: 'Axel Zeed',
+        vehicleLabel: 'Toyota GR Yaris',
+        licensePlate: 'B 1234 TOY',
+      ),
+    ];
+  }
+
+  @override
+  Future<int> generateServiceOrderReminders(String serviceOrderId) async {
+    generateCalled = true;
+    lastGeneratedOrderId = serviceOrderId;
+    return 2;
+  }
 }
 
 void main() {
@@ -112,5 +191,62 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Processed due reminders: 2 customer notifications emitted'), findsOneWidget);
+  });
+
+  testWidgets('AdminRemindersScreen creates manual reminder via NEW REMINDER dialog and triggers GENERATE FROM ORDER',
+      (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fakeRepo = FakeAdminReminderRepository(reminders: List.from(sampleReminders));
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authNotifierProvider.overrideWith(
+            () => FakeAuthNotifier(const AuthAuthenticated(adminProfile)),
+          ),
+          reminderRepositoryProvider.overrideWithValue(fakeRepo),
+        ],
+        child: const MaterialApp(
+          home: AdminRemindersScreen(),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    // Open NEW REMINDER dialog
+    await tester.tap(find.byKey(const Key('btn_admin_new_reminder')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('NEW MAINTENANCE REMINDER'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('input_reminder_title')),
+      'Seasonal AC & Filter Check',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('btn_submit_new_reminder')));
+    await tester.pumpAndSettle();
+
+    expect(fakeRepo.createCalled, isTrue);
+    expect(fakeRepo.lastCreatedTitle, 'Seasonal AC & Filter Check');
+    expect(fakeRepo.lastCreatedType, 'scheduled_date');
+    expect(find.text('Seasonal AC & Filter Check'), findsOneWidget);
+
+    // Open GENERATE FROM ORDER dialog
+    await tester.tap(find.byKey(const Key('btn_admin_generate_from_order')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('GENERATE REMINDERS FROM ORDER'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('btn_confirm_generate_from_order')));
+    await tester.pumpAndSettle();
+
+    expect(fakeRepo.generateCalled, isTrue);
+    expect(fakeRepo.lastGeneratedOrderId, 'so-done-1');
   });
 }

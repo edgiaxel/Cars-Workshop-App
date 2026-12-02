@@ -320,8 +320,8 @@ class HandoverOrderCandidate {
   // Existing handover if already completed
   final VehicleHandoverModel? handover;
 
-  bool get isPaid => outstandingBalanceCents <= 0;
   bool get hasInvoice => invoiceId != null && invoiceId!.isNotEmpty;
+  bool get isPaid => hasInvoice && outstandingBalanceCents <= 0;
   bool get isHandedOver => handover != null || status == 'closed';
 
   String get vehicleDescription {
@@ -335,13 +335,26 @@ class HandoverOrderCandidate {
     final customerData = json['customers'] as Map<String, dynamic>?;
     final vehicleData = json['vehicles'] as Map<String, dynamic>?;
 
-    // Handle invoices: could be a List or Map from Supabase select
+    // Handle invoices: pick first active invoice where status != 'cancelled'
     Map<String, dynamic>? invoiceData;
     final rawInvoices = json['invoices'];
     if (rawInvoices is List && rawInvoices.isNotEmpty) {
-      invoiceData = rawInvoices.first as Map<String, dynamic>?;
-    } else if (rawInvoices is Map<String, dynamic>) {
-      invoiceData = rawInvoices;
+      for (final entry in rawInvoices) {
+        if (entry is Map) {
+          final invMap = Map<String, dynamic>.from(entry);
+          final invStatus = (invMap['status'] as String?)?.toLowerCase().trim();
+          if (invStatus != 'cancelled') {
+            invoiceData = invMap;
+            break;
+          }
+        }
+      }
+    } else if (rawInvoices is Map) {
+      final invMap = Map<String, dynamic>.from(rawInvoices);
+      final invStatus = (invMap['status'] as String?)?.toLowerCase().trim();
+      if (invStatus != 'cancelled') {
+        invoiceData = invMap;
+      }
     }
 
     // Handle vehicle_handovers: could be a List or Map
