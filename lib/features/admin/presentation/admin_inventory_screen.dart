@@ -943,7 +943,8 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: DataTable(
-          columnSpacing: 24,
+          columnSpacing: 14,
+          horizontalMargin: 12,
           columns: const [
             DataColumn(label: Text('SKU / PART')),
             DataColumn(label: Text('CATEGORY')),

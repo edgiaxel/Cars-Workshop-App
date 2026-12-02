@@ -38,6 +38,7 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
   bool _isLoading = false;
   String? _errorMessage;
   String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
   BookingStatus? _filterStatus;
   List<BookingModel> _bookings = [];
 
@@ -50,6 +51,12 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
     } else {
       _loadBookings();
     }
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   bool get _hasSupabase {
@@ -596,6 +603,7 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                     final isNarrow = constraints.maxWidth < 640;
                     final searchField = TextFormField(
                       key: const Key('admin-booking-search-input'),
+                      controller: _searchController,
                       onChanged: (val) => setState(() => _searchQuery = val),
                       decoration: InputDecoration(
                         hintText:
@@ -604,8 +612,10 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                         suffixIcon: _searchQuery.isNotEmpty
                             ? IconButton(
                                 icon: const Icon(Icons.clear, size: 18),
-                                onPressed: () =>
-                                    setState(() => _searchQuery = ''),
+                                onPressed: () => setState(() {
+                                  _searchController.clear();
+                                  _searchQuery = '';
+                                }),
                               )
                             : null,
                       ),
