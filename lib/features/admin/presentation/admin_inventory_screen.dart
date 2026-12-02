@@ -5,6 +5,7 @@ import 'package:pitmate/app/router/route_paths.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
+import 'package:pitmate/core/utils/currency_formatter.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
@@ -15,18 +16,27 @@ import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/pit_error_dialog.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
 import 'package:pitmate/shared/widgets/status_badge.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Admin Inventory & Stock Management Screen (UI-A11 & UI-A12).
 class AdminInventoryScreen extends ConsumerStatefulWidget {
-  const AdminInventoryScreen({super.key});
+  const AdminInventoryScreen({
+    super.key,
+    this.repository,
+    this.initialParts,
+  });
+
+  final InventoryRepository? repository;
+  final List<PartModel>? initialParts;
 
   @override
   ConsumerState<AdminInventoryScreen> createState() => _AdminInventoryScreenState();
 }
 
 class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
-  final InventoryRepository _repo = InventoryRepository();
+  late final InventoryRepository _repo;
   bool _isLoading = true;
+  String? _errorMessage;
   List<PartModel> _parts = [];
   String _selectedCategory = 'all';
   String _searchQuery = '';
@@ -35,11 +45,34 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
   @override
   void initState() {
     super.initState();
-    _loadParts();
+    _repo = widget.repository ?? InventoryRepository();
+    if (widget.initialParts != null) {
+      _parts = List.from(widget.initialParts!);
+      _isLoading = false;
+    } else {
+      _loadParts();
+    }
+  }
+
+  bool get _hasSupabase {
+    try {
+      Supabase.instance.client;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _loadParts() async {
-    setState(() => _isLoading = true);
+    if (widget.repository == null && !_hasSupabase) {
+      if (mounted) setState(() => _isLoading = false);
+      return;
+    }
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
     try {
       final parts = await _repo.fetchParts(
         categorySearch: _selectedCategory,
@@ -54,7 +87,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _parts = [];
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
           _isLoading = false;
         });
       }
@@ -65,10 +98,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
     RoleNavigation.navigate(context, RoleNavigation.adminNavItems, index, currentIndex: 5);
   }
 
-  String _formatRupiah(int cents) {
-    final value = cents ~/ 100;
-    return 'Rp ${value.toString().replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (Match m) => '${m[1]}.')}';
-  }
+  String _formatRupiah(int cents) => CurrencyFormatter.formatIdr(cents);
 
   // --- Modals ---
 
@@ -111,6 +141,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                       onDismiss: () => setDialogState(() => validationError = null),
                     ),
                   TextField(
+                    key: const Key('part_sku_field'),
                     controller: skuController,
                     enabled: existing == null,
                     decoration: const InputDecoration(
@@ -121,6 +152,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    key: const Key('part_name_field'),
                     controller: nameController,
                     decoration: const InputDecoration(
                       labelText: 'Part Name *',
@@ -133,6 +165,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                     children: [
                       Expanded(
                         child: TextField(
+                          key: const Key('part_category_field'),
                           controller: catController,
                           decoration: const InputDecoration(
                             labelText: 'Category',
@@ -144,6 +177,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: TextField(
+                          key: const Key('part_uom_field'),
                           controller: uomController,
                           decoration: const InputDecoration(
                             labelText: 'Unit of Measure',
@@ -159,6 +193,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                     children: [
                       Expanded(
                         child: TextField(
+                          key: const Key('part_cost_field'),
                           controller: costController,
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(
@@ -170,6 +205,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: TextField(
+                          key: const Key('part_price_field'),
                           controller: priceController,
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(
@@ -182,6 +218,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                   ),
                   const SizedBox(height: 12),
                   TextField(
+                    key: const Key('part_min_stock_field'),
                     controller: minStockController,
                     keyboardType: TextInputType.number,
                     decoration: const InputDecoration(
@@ -199,6 +236,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
               child: const Text('CANCEL'),
             ),
             ElevatedButton(
+              key: const Key('btn_save_part'),
               style: ElevatedButton.styleFrom(backgroundColor: AppColors.accentRed),
               onPressed: () async {
                 if (skuController.text.trim().isEmpty ||
@@ -210,9 +248,19 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                   return;
                 }
 
-                final costCents = (int.tryParse(costController.text.trim()) ?? 0) * 100;
-                final priceCents = (int.tryParse(priceController.text.trim()) ?? 0) * 100;
+                final costRp = int.tryParse(costController.text.trim()) ?? 0;
+                final priceRp = int.tryParse(priceController.text.trim()) ?? -1;
                 final minStock = int.tryParse(minStockController.text.trim()) ?? 0;
+
+                if (costRp < 0 || priceRp < 0 || minStock < 0) {
+                  setDialogState(() {
+                    validationError = 'Cost, selling price, and minimum stock must be non-negative.';
+                  });
+                  return;
+                }
+
+                final costCents = costRp * 100;
+                final priceCents = priceRp * 100;
 
                 try {
                   if (existing == null) {
@@ -232,6 +280,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                       name: nameController.text.trim(),
                       category: catController.text.trim(),
                       unitOfMeasurement: uomController.text.trim(),
+                      purchaseCostCents: costCents,
                       sellingPriceCents: priceCents,
                       minimumStock: minStock,
                     );
@@ -701,6 +750,29 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (_errorMessage != null) ...[
+                      PitCard(
+                        accentBorderLeft: AppColors.danger,
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline, color: AppColors.danger),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: AppTypography.bodySmall(color: AppColors.danger),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _loadParts,
+                              child: const Text('RETRY'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
                     // 1. Metric Telemetry Cards
                     _buildMetricCards(totalParts, lowStockCount, outOfStockCount, totalValuation, isNarrow, textColor),
                     const SizedBox(height: 18),
@@ -786,50 +858,82 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
     );
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Widget _buildFilterBar(bool isDark, bool isNarrow) {
     final categories = ['all', 'lubricants', 'filters', 'brakes', 'fluids', 'ignition'];
 
+    final searchField = TextField(
+      controller: _searchController,
+      decoration: InputDecoration(
+        hintText: 'Search SKU or part name...',
+        prefixIcon: const Icon(Icons.search, size: 20),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      ),
+      onChanged: (val) {
+        setState(() => _searchQuery = val);
+        _loadParts();
+      },
+    );
+
+    final categoryDropdown = DropdownButton<String>(
+      value: _selectedCategory,
+      items: categories
+          .map((c) => DropdownMenuItem(value: c, child: Text(c.toUpperCase(), style: AppTypography.labelLarge())))
+          .toList(),
+      onChanged: (val) {
+        if (val != null) {
+          setState(() => _selectedCategory = val);
+          _loadParts();
+        }
+      },
+    );
+
+    final newPartBtn = ElevatedButton.icon(
+      key: const Key('btn_new_part'),
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppColors.accentRed,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(44, 44),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      ),
+      icon: const Icon(Icons.add, size: 18),
+      label: Text(isNarrow ? 'NEW' : 'NEW PART'),
+      onPressed: () => _openCreateOrEditPartDialog(),
+    );
+
+    if (isNarrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          searchField,
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              categoryDropdown,
+              newPartBtn,
+            ],
+          ),
+        ],
+      );
+    }
+
     return Row(
       children: [
-        Expanded(
-          child: TextField(
-            controller: _searchController,
-            decoration: InputDecoration(
-              hintText: 'Search SKU or part name...',
-              prefixIcon: const Icon(Icons.search, size: 20),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
-            onChanged: (val) {
-              setState(() => _searchQuery = val);
-              _loadParts();
-            },
-          ),
-        ),
+        Expanded(child: searchField),
         const SizedBox(width: 10),
-        DropdownButton<String>(
-          value: _selectedCategory,
-          items: categories
-              .map((c) => DropdownMenuItem(value: c, child: Text(c.toUpperCase(), style: AppTypography.labelLarge())))
-              .toList(),
-          onChanged: (val) {
-            if (val != null) {
-              setState(() => _selectedCategory = val);
-              _loadParts();
-            }
-          },
-        ),
+        categoryDropdown,
         const SizedBox(width: 10),
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.accentRed,
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          ),
-          icon: const Icon(Icons.add, size: 18),
-          label: Text(isNarrow ? 'NEW' : 'NEW PART'),
-          onPressed: () => _openCreateOrEditPartDialog(),
-        ),
+        newPartBtn,
       ],
     );
   }
@@ -904,6 +1008,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
                         onPressed: () => _openHistoryDialog(p),
                       ),
                       IconButton(
+                        key: Key('btn_edit_part_${p.id}'),
                         icon: const Icon(Icons.edit, size: 18),
                         tooltip: 'Edit Part',
                         onPressed: () => _openCreateOrEditPartDialog(p),
@@ -933,55 +1038,125 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(p.sku, style: AppTypography.labelLarge(color: AppColors.accentRed).copyWith(fontWeight: FontWeight.w700)),
-                    if (p.isOutOfStock)
-                      const StatusBadge(label: 'OUT OF STOCK', color: AppColors.accentRed)
-                    else if (p.isLowStock)
-                      const StatusBadge(label: 'LOW STOCK', color: AppColors.warning)
-                    else
-                      const StatusBadge(label: 'HEALTHY', color: AppColors.success),
-                  ],
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        p.sku,
+                        style: AppTypography.labelLarge(
+                          color: AppColors.accentRed,
+                        ).copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      if (p.isOutOfStock)
+                        const StatusBadge(
+                          label: 'OUT OF STOCK',
+                          color: AppColors.accentRed,
+                        )
+                      else if (p.isLowStock)
+                        const StatusBadge(
+                          label: 'LOW STOCK',
+                          color: AppColors.warning,
+                        )
+                      else
+                        const StatusBadge(
+                          label: 'HEALTHY',
+                          color: AppColors.success,
+                        ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 4),
-                Text(p.name, style: AppTypography.bodyMedium().copyWith(fontWeight: FontWeight.w600)),
-                const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('On Hand: ${p.quantityOnHand}', style: AppTypography.bodySmall()),
-                    Text('Reserved: ${p.quantityReserved}', style: AppTypography.bodySmall(color: AppColors.warning)),
-                    Text(
-                      'Available: ${p.quantityAvailable}',
-                      style: AppTypography.bodySmall(
-                        color: p.quantityAvailable <= 0 ? AppColors.accentRed : AppColors.success,
-                      ).copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ],
+                Text(
+                  p.name,
+                  style: AppTypography.bodyMedium()
+                      .copyWith(fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 8),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text('Avg Cost: ${_formatRupiah(p.purchaseCostCents)}', style: AppTypography.bodySmall(color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight)),
-                    Text('Retail: ${_formatRupiah(p.sellingPriceCents)}', style: AppTypography.bodySmall().copyWith(fontWeight: FontWeight.w700)),
-                  ],
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'On Hand: ${p.quantityOnHand}',
+                        style: AppTypography.bodySmall(),
+                      ),
+                      Text(
+                        'Reserved: ${p.quantityReserved}',
+                        style: AppTypography.bodySmall(color: AppColors.warning),
+                      ),
+                      Text(
+                        'Available: ${p.quantityAvailable}',
+                        style: AppTypography.bodySmall(
+                          color: p.quantityAvailable <= 0
+                              ? AppColors.accentRed
+                              : AppColors.success,
+                        ).copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Avg Cost: ${_formatRupiah(p.purchaseCostCents)}',
+                        style: AppTypography.bodySmall(
+                          color: isDark
+                              ? AppColors.textSecondaryDark
+                              : AppColors.textSecondaryLight,
+                        ),
+                      ),
+                      Text(
+                        'Retail: ${_formatRupiah(p.sellingPriceCents)}',
+                        style: AppTypography.bodySmall()
+                            .copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
                 ),
                 const Divider(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.end,
                   children: [
                     TextButton.icon(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
                       icon: const Icon(Icons.add_shopping_cart, size: 16, color: AppColors.success),
                       label: const Text('RECEIVE', style: TextStyle(color: AppColors.success)),
                       onPressed: () => _openReceiveStockDialog(p),
                     ),
                     TextButton.icon(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
                       icon: const Icon(Icons.tune, size: 16, color: AppColors.warning),
                       label: const Text('ADJUST', style: TextStyle(color: AppColors.warning)),
                       onPressed: () => _openAdjustStockDialog(p),
+                    ),
+                    TextButton.icon(
+                      key: Key('btn_edit_part_${p.id}'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('EDIT'),
+                      onPressed: () => _openCreateOrEditPartDialog(p),
                     ),
                     IconButton(
                       icon: const Icon(Icons.history, size: 18),

@@ -194,8 +194,19 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
   }
 
   Future<void> _rescheduleBooking(BookingModel booking) async {
-    DateTime pickedDate = booking.bookingDate;
-    String pickedSlot = booking.timeSlot;
+    const slots = [
+      '08:00 - 10:00',
+      '10:00 - 12:00',
+      '13:00 - 15:00',
+      '15:00 - 17:00',
+    ];
+    final today = DateTime.now();
+    final minDate = DateTime(today.year, today.month, today.day);
+    DateTime pickedDate = booking.bookingDate.isBefore(minDate)
+        ? minDate
+        : booking.bookingDate;
+    String pickedSlot =
+        slots.contains(booking.timeSlot) ? booking.timeSlot : slots.first;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -210,6 +221,9 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                 Text('Select new date and time slot for ${booking.customerName ?? "Customer"}:'),
                 const SizedBox(height: 14),
                 OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                  ),
                   icon: const Icon(Icons.calendar_today, size: 16),
                   label: Text(
                     'DATE: ${pickedDate.year}-${pickedDate.month.toString().padLeft(2, '0')}-${pickedDate.day.toString().padLeft(2, '0')}',
@@ -218,8 +232,8 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                     final d = await showDatePicker(
                       context: context,
                       initialDate: pickedDate,
-                      firstDate: DateTime.now(),
-                      lastDate: DateTime.now().add(const Duration(days: 60)),
+                      firstDate: minDate,
+                      lastDate: minDate.add(const Duration(days: 90)),
                     );
                     if (d != null) {
                       setDialogState(() => pickedDate = d);
@@ -231,12 +245,9 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                 const SizedBox(height: 6),
                 DropdownButtonFormField<String>(
                   initialValue: pickedSlot,
-                  items: const [
-                    DropdownMenuItem(value: '08:00 - 10:00', child: Text('08:00 - 10:00')),
-                    DropdownMenuItem(value: '10:00 - 12:00', child: Text('10:00 - 12:00')),
-                    DropdownMenuItem(value: '13:00 - 15:00', child: Text('13:00 - 15:00')),
-                    DropdownMenuItem(value: '15:00 - 17:00', child: Text('15:00 - 17:00')),
-                  ],
+                  items: slots
+                      .map((s) => DropdownMenuItem(value: s, child: Text(s)))
+                      .toList(),
                   onChanged: (val) {
                     if (val != null) setDialogState(() => pickedSlot = val);
                   },
@@ -298,6 +309,30 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
     );
   }
 
+  void _openNewBookingSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (modalCtx) => _AdminNewBookingSheet(
+        bookingRepository: _repo,
+        onBookingCreated: (created) {
+          _loadBookings();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Booking scheduled for ${created.customerName ?? "Customer"} (${created.serviceType}).',
+                ),
+                backgroundColor: AppColors.success,
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
+
   Color _statusAccent(BookingStatus status) {
     switch (status) {
       case BookingStatus.confirmed:
@@ -338,7 +373,16 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
     final userName = auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
 
     final filtered = _bookings.where((b) {
-      if (_filterStatus != null && b.status != _filterStatus) return false;
+      if (_filterStatus != null) {
+        if (_filterStatus == BookingStatus.cancelled) {
+          if (b.status != BookingStatus.cancelled &&
+              b.status != BookingStatus.rejected) {
+            return false;
+          }
+        } else if (b.status != _filterStatus) {
+          return false;
+        }
+      }
       if (_searchQuery.isEmpty) return true;
       final q = _searchQuery.toLowerCase();
       return (b.customerName?.toLowerCase().contains(q) ?? false) ||
@@ -413,116 +457,206 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                   const SizedBox(height: 16),
                 ],
 
-                Row(
-                  children: [
-                    Expanded(
-                      child: PitCard(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'TOTAL BOOKINGS',
-                              style: AppTypography.labelSmall(
-                                color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                              ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isNarrow = constraints.maxWidth < 600;
+                    final totalCard = PitCard(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'TOTAL BOOKINGS',
+                            style: AppTypography.labelSmall(
+                              color: isDark
+                                  ? AppColors.textSecondaryDark
+                                  : AppColors.textSecondaryLight,
                             ),
-                            const SizedBox(height: 4),
-                            Text('${_bookings.length}', style: AppTypography.headlineLarge(color: textColor)),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '${_bookings.length}',
+                            style: AppTypography.headlineLarge(color: textColor),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: PitCard(
-                        padding: const EdgeInsets.all(12),
-                        accentBorderLeft: AppColors.warning,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'PENDING REVIEW',
-                              style: AppTypography.labelSmall(
-                                color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                              ),
+                    );
+                    final pendingCard = PitCard(
+                      padding: const EdgeInsets.all(12),
+                      accentBorderLeft: AppColors.warning,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'PENDING REVIEW',
+                            style: AppTypography.labelSmall(
+                              color: isDark
+                                  ? AppColors.textSecondaryDark
+                                  : AppColors.textSecondaryLight,
                             ),
-                            const SizedBox(height: 4),
-                            Text('$pendingCount', style: AppTypography.headlineLarge(color: AppColors.warning)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: PitCard(
-                        padding: const EdgeInsets.all(12),
-                        accentBorderLeft: AppColors.success,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'CONFIRMED',
-                              style: AppTypography.labelSmall(
-                                color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                              ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$pendingCount',
+                            style: AppTypography.headlineLarge(
+                              color: AppColors.warning,
                             ),
-                            const SizedBox(height: 4),
-                            Text('$confirmedCount', style: AppTypography.headlineLarge(color: AppColors.success)),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: PitCard(
-                        padding: const EdgeInsets.all(12),
-                        accentBorderLeft: AppColors.info,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'CHECKED IN',
-                              style: AppTypography.labelSmall(
-                                color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                              ),
+                    );
+                    final confirmedCard = PitCard(
+                      padding: const EdgeInsets.all(12),
+                      accentBorderLeft: AppColors.success,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'CONFIRMED',
+                            style: AppTypography.labelSmall(
+                              color: isDark
+                                  ? AppColors.textSecondaryDark
+                                  : AppColors.textSecondaryLight,
                             ),
-                            const SizedBox(height: 4),
-                            Text('$checkedInCount', style: AppTypography.headlineLarge(color: AppColors.info)),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$confirmedCount',
+                            style: AppTypography.headlineLarge(
+                              color: AppColors.success,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
+                    );
+                    final checkedInCard = PitCard(
+                      padding: const EdgeInsets.all(12),
+                      accentBorderLeft: AppColors.info,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'CHECKED IN',
+                            style: AppTypography.labelSmall(
+                              color: isDark
+                                  ? AppColors.textSecondaryDark
+                                  : AppColors.textSecondaryLight,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '$checkedInCount',
+                            style: AppTypography.headlineLarge(
+                              color: AppColors.info,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+
+                    if (isNarrow) {
+                      return Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(child: totalCard),
+                              const SizedBox(width: 10),
+                              Expanded(child: pendingCard),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(child: confirmedCard),
+                              const SizedBox(width: 10),
+                              Expanded(child: checkedInCard),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        Expanded(child: totalCard),
+                        const SizedBox(width: 12),
+                        Expanded(child: pendingCard),
+                        const SizedBox(width: 12),
+                        Expanded(child: confirmedCard),
+                        const SizedBox(width: 12),
+                        Expanded(child: checkedInCard),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 20),
 
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        key: const Key('admin-booking-search-input'),
-                        onChanged: (val) => setState(() => _searchQuery = val),
-                        decoration: InputDecoration(
-                          hintText: 'Search by client, plate, phone, or service...',
-                          prefixIcon: const Icon(Icons.search, size: 20),
-                          suffixIcon: _searchQuery.isNotEmpty
-                              ? IconButton(
-                                  icon: const Icon(Icons.clear, size: 18),
-                                  onPressed: () => setState(() => _searchQuery = ''),
-                                )
-                              : null,
-                        ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isNarrow = constraints.maxWidth < 640;
+                    final searchField = TextFormField(
+                      key: const Key('admin-booking-search-input'),
+                      onChanged: (val) => setState(() => _searchQuery = val),
+                      decoration: InputDecoration(
+                        hintText:
+                            'Search by client, plate, phone, or service...',
+                        prefixIcon: const Icon(Icons.search, size: 20),
+                        suffixIcon: _searchQuery.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 18),
+                                onPressed: () =>
+                                    setState(() => _searchQuery = ''),
+                              )
+                            : null,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    ElevatedButton.icon(
-                      key: const Key('admin-new-walkin-intake-btn'),
-                      onPressed: () => _openIntakeModal(),
-                      icon: const Icon(Icons.sensor_door, size: 18),
-                      label: const Text('NEW INTAKE'),
-                    ),
-                  ],
+                    );
+
+                    final actionButtons = Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('btn_admin_new_booking'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            foregroundColor: AppColors.accentRed,
+                            side: const BorderSide(color: AppColors.accentRed),
+                          ),
+                          onPressed: _openNewBookingSheet,
+                          icon: const Icon(Icons.calendar_month, size: 18),
+                          label: const Text('NEW BOOKING'),
+                        ),
+                        ElevatedButton.icon(
+                          key: const Key('admin-new-walkin-intake-btn'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                          ),
+                          onPressed: () => _openIntakeModal(),
+                          icon: const Icon(Icons.sensor_door, size: 18),
+                          label: const Text('NEW INTAKE'),
+                        ),
+                      ],
+                    );
+
+                    if (isNarrow) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          searchField,
+                          const SizedBox(height: 10),
+                          actionButtons,
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        Expanded(child: searchField),
+                        const SizedBox(width: 12),
+                        actionButtons,
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 12),
 
@@ -602,6 +736,7 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                       return _buildBookingRowCard(booking, isDark, textColor);
                     },
                   ),
+                const SizedBox(height: 80),
               ],
             ),
           ),
@@ -612,8 +747,10 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
 
   Widget _buildBookingRowCard(BookingModel booking, bool isDark, Color textColor) {
     final isPending = booking.status == BookingStatus.pending;
+    final isRescheduled = booking.status == BookingStatus.rescheduled;
     final isConfirmed = booking.status == BookingStatus.confirmed;
-    final canIntake = booking.status == BookingStatus.confirmed || booking.status == BookingStatus.pending;
+    final canApproveOrReject = isPending || isRescheduled;
+    final canIntake = isConfirmed || isPending || isRescheduled;
 
     return PitCard(
       accentBorderLeft: _statusAccent(booking.status),
@@ -681,37 +818,44 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
               color: isDark ? AppColors.surfaceElevatedDark : AppColors.surfaceElevatedLight,
               borderRadius: AppSpacing.roundedSmall,
             ),
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 6,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.calendar_month, size: 16, color: AppColors.accentRed),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${booking.bookingDate.year}-${booking.bookingDate.month.toString().padLeft(2, '0')}-${booking.bookingDate.day.toString().padLeft(2, '0')}',
-                      style: AppTypography.telemetrySmall(color: textColor, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(width: 12),
-                    const Icon(Icons.schedule, size: 16, color: AppColors.info),
-                    const SizedBox(width: 6),
-                    Text(
-                      booking.timeSlot,
-                      style: AppTypography.telemetrySmall(
-                        color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.calendar_month, size: 16, color: AppColors.accentRed),
+                      const SizedBox(width: 6),
+                      Text(
+                        '${booking.bookingDate.year}-${booking.bookingDate.month.toString().padLeft(2, '0')}-${booking.bookingDate.day.toString().padLeft(2, '0')}',
+                        style: AppTypography.telemetrySmall(color: textColor, fontWeight: FontWeight.w700),
                       ),
-                    ),
-                  ],
-                ),
-                Text(
-                  booking.serviceType.toUpperCase(),
-                  style: AppTypography.labelMedium(color: AppColors.accentRed, fontWeight: FontWeight.w700),
-                ),
-              ],
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.schedule, size: 16, color: AppColors.info),
+                      const SizedBox(width: 6),
+                      Text(
+                        booking.timeSlot,
+                        style: AppTypography.telemetrySmall(
+                          color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    booking.serviceType.toUpperCase(),
+                    style: AppTypography.labelMedium(color: AppColors.accentRed, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
             ),
           ),
           if (booking.customerNotes != null && booking.customerNotes!.isNotEmpty) ...[
@@ -738,10 +882,11 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
             runSpacing: 8,
             alignment: WrapAlignment.end,
             children: [
-              if (isPending) ...[
+              if (canApproveOrReject) ...[
                 OutlinedButton.icon(
                   key: Key('reject-booking-btn-${booking.id}'),
                   style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
                     foregroundColor: AppColors.danger,
                     side: const BorderSide(color: AppColors.danger),
                   ),
@@ -751,13 +896,19 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                 ),
                 OutlinedButton.icon(
                   key: Key('reschedule-booking-btn-${booking.id}'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                  ),
                   onPressed: () => _rescheduleBooking(booking),
                   icon: const Icon(Icons.edit_calendar, size: 16),
                   label: const Text('RESCHEDULE'),
                 ),
                 ElevatedButton.icon(
                   key: Key('approve-booking-btn-${booking.id}'),
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.success),
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    backgroundColor: AppColors.success,
+                  ),
                   onPressed: () => _confirmBooking(booking),
                   icon: const Icon(Icons.check, size: 16),
                   label: const Text('APPROVE'),
@@ -766,6 +917,9 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
               if (isConfirmed) ...[
                 OutlinedButton.icon(
                   key: Key('reschedule-confirmed-btn-${booking.id}'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                  ),
                   onPressed: () => _rescheduleBooking(booking),
                   icon: const Icon(Icons.edit_calendar, size: 16),
                   label: const Text('RESCHEDULE'),
@@ -774,7 +928,10 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
               if (canIntake) ...[
                 ElevatedButton.icon(
                   key: Key('intake-checkin-btn-${booking.id}'),
-                  style: ElevatedButton.styleFrom(backgroundColor: AppColors.racingRed),
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    backgroundColor: AppColors.racingRed,
+                  ),
                   onPressed: () => _openIntakeModal(booking: booking),
                   icon: const Icon(Icons.login, size: 16),
                   label: const Text('INTAKE CHECK-IN'),
@@ -783,6 +940,504 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Admin Manual Booking Scheduler Sheet for existing customers and their vehicles.
+class _AdminNewBookingSheet extends StatefulWidget {
+  const _AdminNewBookingSheet({
+    required this.bookingRepository,
+    required this.onBookingCreated,
+  });
+
+  final BookingRepository bookingRepository;
+  final ValueChanged<BookingModel> onBookingCreated;
+
+  @override
+  State<_AdminNewBookingSheet> createState() => _AdminNewBookingSheetState();
+}
+
+class _AdminNewBookingSheetState extends State<_AdminNewBookingSheet> {
+  final _formKey = GlobalKey<FormState>();
+
+  bool _isLoadingCustomers = true;
+  bool _isSubmitting = false;
+  String? _errorMessage;
+
+  List<Map<String, dynamic>> _customers = [];
+  String? _selectedCustomerId;
+  List<Map<String, dynamic>> _customerVehicles = [];
+  String? _selectedVehicleId;
+
+  String _selectedServiceType = _serviceTypes.first;
+  DateTime _selectedDate = DateTime.now().add(const Duration(days: 1));
+  String _selectedTimeSlot = _timeSlots.first;
+  BookingStatus _initialStatus = BookingStatus.confirmed;
+
+  final _customerNotesController = TextEditingController();
+  final _adminNotesController = TextEditingController();
+
+  static const List<String> _serviceTypes = [
+    'Periodic Service',
+    'Brake Service',
+    'Engine Diagnostics',
+    'General Repair',
+  ];
+
+  static const List<String> _timeSlots = [
+    '08:00 - 10:00',
+    '10:00 - 12:00',
+    '13:00 - 15:00',
+    '15:00 - 17:00',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCustomers();
+  }
+
+  @override
+  void dispose() {
+    _customerNotesController.dispose();
+    _adminNotesController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadCustomers() async {
+    setState(() {
+      _isLoadingCustomers = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final loaded = await widget.bookingRepository.fetchCustomersWithVehicles();
+      if (!mounted) return;
+      setState(() {
+        _customers = loaded;
+        if (loaded.isNotEmpty) {
+          _onCustomerChanged(loaded.first['id'] as String?);
+        }
+        _isLoadingCustomers = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = e.toString().replaceAll('Exception: ', '');
+        _isLoadingCustomers = false;
+      });
+    }
+  }
+
+  void _onCustomerChanged(String? customerId) {
+    _selectedCustomerId = customerId;
+    final matched = _customers.where((c) => c['id'] == customerId).firstOrNull;
+    final rawVehicles = (matched?['vehicles'] as List? ?? [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+    _customerVehicles = rawVehicles;
+    _selectedVehicleId =
+        rawVehicles.isNotEmpty ? rawVehicles.first['id'] as String? : null;
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final minDate = DateTime(now.year, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate.isBefore(minDate) ? minDate : _selectedDate,
+      firstDate: minDate,
+      lastDate: minDate.add(const Duration(days: 90)),
+    );
+    if (picked != null && mounted) {
+      setState(() => _selectedDate = picked);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (!(_formKey.currentState?.validate() ?? false) || _isSubmitting) return;
+    if (_selectedCustomerId == null || _selectedVehicleId == null) {
+      setState(() {
+        _errorMessage =
+            'Select an existing customer and a registered vehicle before saving.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    final formattedDate =
+        '${_selectedDate.year.toString().padLeft(4, '0')}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
+
+    final custNotes = _customerNotesController.text.trim();
+    final adminNotes = _adminNotesController.text.trim();
+
+    try {
+      final created = await widget.bookingRepository.createBooking({
+        'customer_id': _selectedCustomerId,
+        'vehicle_id': _selectedVehicleId,
+        'booking_date': formattedDate,
+        'time_slot': _selectedTimeSlot,
+        'service_type': _selectedServiceType,
+        'customer_notes': custNotes.isNotEmpty ? custNotes : null,
+        'admin_notes': adminNotes.isNotEmpty ? adminNotes : null,
+        'status': _initialStatus.toDbString(),
+      });
+
+      if (mounted) {
+        Navigator.of(context).pop();
+        widget.onBookingCreated(created);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = e.toString().replaceAll('Exception: ', '');
+          _isSubmitting = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final surface = isDark ? AppColors.surfaceDark : AppColors.surfaceLight;
+    final textColor =
+        isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
+    final mutedColor =
+        isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.92,
+      ),
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 20,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        border: Border.all(
+          color: isDark ? AppColors.borderDark : AppColors.borderLight,
+          width: 1,
+        ),
+      ),
+      child: Form(
+        key: _formKey,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 16),
+                  decoration: BoxDecoration(
+                    color:
+                        isDark ? AppColors.borderDark : AppColors.borderLight,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'SCHEDULE NEW BOOKING',
+                      style: AppTypography.headlineSmall(color: textColor),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20),
+                    onPressed:
+                        _isSubmitting ? null : () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Create a confirmed or pending workshop appointment for an existing customer.',
+                style: AppTypography.bodySmall(color: mutedColor),
+              ),
+              const SizedBox(height: 16),
+              if (_errorMessage != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.danger.withValues(alpha: 0.12),
+                    borderRadius: AppSpacing.roundedSmall,
+                    border: Border.all(
+                      color: AppColors.danger.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.error_outline,
+                        color: AppColors.danger,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _errorMessage!,
+                          style: AppTypography.bodySmall(color: AppColors.danger),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (_isLoadingCustomers)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: CircularProgressIndicator(color: AppColors.accentRed),
+                  ),
+                )
+              else if (_customers.isEmpty)
+                PitCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'No existing customers found in the registry.',
+                        style: AppTypography.bodyMedium(color: textColor),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton.icon(
+                        onPressed: _loadCustomers,
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: const Text('RETRY'),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                DropdownButtonFormField<String>(
+                  key: const Key('admin-new-booking-customer-dropdown'),
+                  isExpanded: true,
+                  initialValue: _selectedCustomerId,
+                  decoration: const InputDecoration(
+                    labelText: 'Select Customer *',
+                    prefixIcon: Icon(Icons.person_search),
+                  ),
+                  items: _customers.map((c) {
+                    final id = c['id'] as String;
+                    final name = (c['full_name'] as String?) ?? 'Customer';
+                    final phone = (c['phone_number'] as String?) ?? '';
+                    final company = (c['company_name'] as String?) ?? '';
+                    final suffix = [
+                      if (company.isNotEmpty) company,
+                      if (phone.isNotEmpty) phone,
+                    ].join(', ');
+                    return DropdownMenuItem<String>(
+                      value: id,
+                      child: Text(
+                        suffix.isNotEmpty ? '$name ($suffix)' : name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      setState(() => _onCustomerChanged(val));
+                    }
+                  },
+                  validator: (val) =>
+                      val == null ? 'Please select a customer' : null,
+                ),
+                const SizedBox(height: 12),
+                if (_customerVehicles.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.warning.withValues(alpha: 0.12),
+                      borderRadius: AppSpacing.roundedSmall,
+                      border: Border.all(
+                        color: AppColors.warning.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Text(
+                      'Selected customer has no registered vehicles. Add a vehicle in Customer Registry or use Walk-in Intake.',
+                      style: AppTypography.bodySmall(color: AppColors.warning),
+                    ),
+                  )
+                else
+                  KeyedSubtree(
+                    key: ValueKey(_selectedCustomerId ?? 'none'),
+                    child: DropdownButtonFormField<String>(
+                      key: const Key('admin-new-booking-vehicle-dropdown'),
+                      isExpanded: true,
+                      initialValue: _selectedVehicleId,
+                      decoration: const InputDecoration(
+                        labelText: 'Select Vehicle *',
+                        prefixIcon: Icon(Icons.directions_car),
+                      ),
+                      items: _customerVehicles.map((v) {
+                        final id = v['id'] as String;
+                        final plate = (v['license_plate'] as String?) ?? '';
+                        final make = (v['make'] as String?) ?? '';
+                        final model = (v['model'] as String?) ?? '';
+                        final year = v['year'];
+                        return DropdownMenuItem<String>(
+                          value: id,
+                          child: Text(
+                            '$make $model${year != null ? ' ($year)' : ''} [$plate]',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        setState(() => _selectedVehicleId = val);
+                      },
+                      validator: (val) =>
+                          val == null ? 'Please select a vehicle' : null,
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  key: const Key('admin-new-booking-service-dropdown'),
+                  isExpanded: true,
+                  initialValue: _selectedServiceType,
+                  decoration: const InputDecoration(
+                    labelText: 'Service Type *',
+                    prefixIcon: Icon(Icons.build_circle_outlined),
+                  ),
+                  items: _serviceTypes
+                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setState(() => _selectedServiceType = val);
+                  },
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  key: const Key('admin-new-booking-date-btn'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    alignment: Alignment.centerLeft,
+                  ),
+                  onPressed: _pickDate,
+                  icon: const Icon(Icons.calendar_today, size: 18),
+                  label: Text(
+                    'Booking Date: ${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'TIME SLOT',
+                  style: AppTypography.labelSmall(
+                    color: mutedColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _timeSlots.map((slot) {
+                    final selected = _selectedTimeSlot == slot;
+                    return ChoiceChip(
+                      key: Key('admin-booking-slot-$slot'),
+                      label: Text(slot),
+                      selected: selected,
+                      onSelected: (val) {
+                        if (val) setState(() => _selectedTimeSlot = slot);
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'INITIAL BOOKING STATUS',
+                  style: AppTypography.labelSmall(
+                    color: mutedColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SegmentedButton<BookingStatus>(
+                  segments: const [
+                    ButtonSegment(
+                      value: BookingStatus.confirmed,
+                      label: Text('Confirmed'),
+                      icon: Icon(Icons.check_circle_outline),
+                    ),
+                    ButtonSegment(
+                      value: BookingStatus.pending,
+                      label: Text('Pending Review'),
+                      icon: Icon(Icons.hourglass_top),
+                    ),
+                  ],
+                  selected: {_initialStatus},
+                  onSelectionChanged: (selection) {
+                    setState(() => _initialStatus = selection.first);
+                  },
+                ),
+                const SizedBox(height: 14),
+                TextFormField(
+                  key: const Key('admin-new-booking-customer-notes'),
+                  controller: _customerNotesController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Customer Notes / Complaint',
+                    hintText: 'e.g. Periodic 20,000 KM service and brake check',
+                    prefixIcon: Icon(Icons.notes),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('admin-new-booking-admin-notes'),
+                  controller: _adminNotesController,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Admin / Dispatch Notes (Optional)',
+                    hintText: 'e.g. Scheduled via phone call with client',
+                    prefixIcon: Icon(Icons.admin_panel_settings_outlined),
+                  ),
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton.icon(
+                  key: const Key('submit-admin-new-booking-button'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.accentRed,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(48),
+                  ),
+                  onPressed: (_isSubmitting || _customerVehicles.isEmpty)
+                      ? null
+                      : _submit,
+                  icon: _isSubmitting
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            color: Colors.white,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : const Icon(Icons.check, size: 18),
+                  label: Text(
+                    _isSubmitting ? 'SAVING BOOKING...' : 'CREATE BOOKING',
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

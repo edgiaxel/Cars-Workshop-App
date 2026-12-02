@@ -17,6 +17,9 @@ class FakeRegisterAuthRepository implements IAuthRepository {
   bool shouldFailSignUp = false;
   String? registeredEmail;
   String? registeredFullName;
+  String? registeredPhone;
+  String? registeredCustomerType;
+  String? registeredCompanyName;
 
   @override
   Stream<sb.AuthState> get authStateChanges => _authStateController.stream;
@@ -43,6 +46,9 @@ class FakeRegisterAuthRepository implements IAuthRepository {
   ]) async {
     registeredEmail = email;
     registeredFullName = fullName;
+    registeredPhone = phone;
+    registeredCustomerType = customerType;
+    registeredCompanyName = companyName;
 
     if (shouldFailSignUp) {
       return const Result.failure(AuthException('Email already registered', code: 'user_already_exists'));
@@ -156,5 +162,36 @@ void main() {
     expect(fakeRepo.registeredFullName, 'Ahmad Dhani');
     expect(find.byType(VerifyOtpScreen), findsOneWidget);
     expect(find.text('Enter 6-Digit Code'), findsOneWidget);
+  });
+
+  testWidgets('supports company account + plus-alias email cleanly at 375px width', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(buildTestApp());
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Company / Fleet'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('register_name_field')), 'Fleet PIC');
+    await tester.enterText(find.byKey(const Key('register_company_name_field')), 'PT Trackside');
+    await tester.enterText(find.byKey(const Key('register_phone_field')), '+62 812-1111-2222');
+    await tester.enterText(find.byKey(const Key('register_email_field')), 'fleet+ops@pitmate.local');
+    await tester.enterText(find.byKey(const Key('register_password_field')), 'SecurePass123!');
+
+    await tester.ensureVisible(find.byKey(const Key('register_submit_button')));
+    await tester.tap(find.byKey(const Key('register_submit_button')));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(fakeRepo.registeredEmail, 'fleet+ops@pitmate.local');
+    expect(fakeRepo.registeredCustomerType, 'company');
+    expect(fakeRepo.registeredCompanyName, 'PT Trackside');
+    expect(fakeRepo.registeredPhone, '+62 812-1111-2222');
   });
 }

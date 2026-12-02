@@ -64,6 +64,7 @@ class InventoryRepository {
     required String name,
     required String category,
     required String unitOfMeasurement,
+    required int purchaseCostCents,
     required int sellingPriceCents,
     required int minimumStock,
   }) async {
@@ -72,6 +73,7 @@ class InventoryRepository {
       'name': name.trim(),
       'category': category.trim().toLowerCase(),
       'unit_of_measurement': unitOfMeasurement.trim().toLowerCase(),
+      'purchase_cost_cents': purchaseCostCents,
       'selling_price_cents': sellingPriceCents,
       'minimum_stock': minimumStock,
       'updated_at': DateTime.now().toIso8601String(),

@@ -254,5 +254,145 @@ void main() {
 
       expect(createEstimateCalled, isTrue);
     });
+
+    testWidgets('displays additional mid-repair findings and assigns additional inspection', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      String? capturedOrderId;
+      String? capturedMechanicId;
+      String? capturedNotes;
+
+      final repo = FakeAdminReviewRepository(
+        telemetry: testTelemetry,
+        inspection: testInspection,
+        findings: testFindings,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-101',
+              repository: repo,
+              initialAdditionalFindings: const [
+                {
+                  'id': 'af-1',
+                  'service_order_id': 'so-101',
+                  'title': 'Cracked Rear Subframe Bushing',
+                  'description': 'Visible rubber tear detected while torquing lower arm.',
+                  'severity': 'high',
+                  'status': 'reported',
+                  'reporter_name': 'Charles Leclerc',
+                },
+              ],
+              initialMechanics: const [
+                {'id': 'mech-sergio', 'full_name': 'Sergio Perez', 'email': 'sergio@pitmate.id'},
+              ],
+              onAssignAdditionalInspectionOverride: (orderId, mechId, notes) async {
+                capturedOrderId = orderId;
+                capturedMechanicId = mechId;
+                capturedNotes = notes;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ADDITIONAL MID-REPAIR FINDINGS'), findsOneWidget);
+      expect(find.text('Cracked Rear Subframe Bushing'), findsOneWidget);
+      expect(find.text('Reported by: Charles Leclerc'), findsOneWidget);
+
+      final assignBtn = find.byKey(const Key('btn_assign_additional_inspection'));
+      await tester.ensureVisible(assignBtn);
+      await tester.tap(assignBtn);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('input_additional_inspection_notes')),
+        'Measure bushing deflection on lift',
+      );
+      await tester.tap(find.byKey(const Key('btn_confirm_additional_inspection')));
+      await tester.pumpAndSettle();
+
+      expect(capturedOrderId, 'so-101');
+      expect(capturedMechanicId, 'mech-sergio');
+      expect(capturedNotes, 'Measure bushing deflection on lift');
+    });
+
+    testWidgets('creates supplementary estimate with integer cents from additional findings and renders at 375px', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(375, 812);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      String? capturedOrderId;
+      List<Map<String, dynamic>>? capturedItems;
+
+      final repo = FakeAdminReviewRepository(
+        telemetry: testTelemetry,
+        inspection: testInspection,
+        findings: testFindings,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-101',
+              repository: repo,
+              initialAdditionalFindings: const [
+                {
+                  'id': 'af-2',
+                  'service_order_id': 'so-101',
+                  'title': 'Control Arm Bushing Kit',
+                  'description': 'Replace cracked rear bushing pair',
+                  'severity': 'urgent',
+                  'status': 'reported',
+                  'reporter_name': 'Sergio Perez',
+                },
+              ],
+              onCreateSupplementaryEstimateOverride: ({
+                required serviceOrderId,
+                required items,
+                required taxPercent,
+                notes,
+              }) async {
+                capturedOrderId = serviceOrderId;
+                capturedItems = items;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+
+      final suppBtn = find.byKey(const Key('btn_create_supplementary_estimate'));
+      await tester.ensureVisible(suppBtn);
+      await tester.tap(suppBtn);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('supplementary_item_qty_0')), '2');
+      await tester.enterText(find.byKey(const Key('supplementary_item_price_0')), '250000');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_publish_supplementary_estimate')));
+      await tester.pumpAndSettle();
+
+      expect(capturedOrderId, 'so-101');
+      expect(capturedItems, isNotNull);
+      expect(capturedItems!.length, 1);
+      expect(capturedItems!.first['unit_price_cents'], 25000000);
+      expect(capturedItems!.first['total_price_cents'], 50000000);
+    });
   });
 }
