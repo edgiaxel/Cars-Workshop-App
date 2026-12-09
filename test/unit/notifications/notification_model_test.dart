@@ -75,5 +75,39 @@ void main() {
       expect(updated.title, 'QC Passed');
       expect(updated.message, 'Order SO-101 ready for inspection.');
     });
+
+    test('routePath trims non-empty metadata route and ignores blanks', () {
+      final withRoute = NotificationItem(
+        id: 'notif-104',
+        userId: 'user-004',
+        role: 'admin',
+        title: 'Estimate Responded',
+        message: 'Customer approved.',
+        type: 'service_status',
+        metadata: const {'route': '  /admin/floor  '},
+        createdAt: DateTime.now(),
+      );
+      expect(withRoute.routePath, '/admin/floor');
+
+      final blankRoute = withRoute.copyWith(metadata: const {'route': '   '});
+      expect(blankRoute.routePath, isNull);
+    });
+
+    test('fromJson handles dynamic realtime map metadata safely', () {
+      final raw = <String, dynamic>{
+        'id': 'notif-105',
+        'user_id': 'user-005',
+        'role': 'mechanic',
+        'title': 'Parts Issued',
+        'message': 'Oil filter issued.',
+        'type': 'service_status',
+        'metadata': <dynamic, dynamic>{'route': '/mechanic/operation?taskId=t1'},
+        'created_at': null,
+      };
+
+      final item = NotificationItem.fromJson(raw);
+      expect(item.routePath, '/mechanic/operation?taskId=t1');
+      expect(item.isRead, isFalse);
+    });
   });
 }

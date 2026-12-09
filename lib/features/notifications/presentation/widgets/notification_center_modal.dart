@@ -1,96 +1,76 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:pitmate/app/router/app_router.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/models/notification_item.dart';
 import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
+import 'package:pitmate/features/notifications/utils/notification_presentation.dart';
+import 'package:pitmate/features/notifications/utils/notification_route_resolver.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 
 /// Interactive modal sheet displaying role-routed notifications with realtime status.
 class NotificationCenterModal extends ConsumerStatefulWidget {
-  const NotificationCenterModal({super.key});
+  const NotificationCenterModal({
+    super.key,
+    this.onNavigate,
+  });
 
-  static Future<void> show(BuildContext context) {
+  final void Function(String route)? onNavigate;
+
+  static Future<void> show(
+    BuildContext context, {
+    void Function(String route)? onNavigate,
+  }) {
     return showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const NotificationCenterModal(),
+      builder: (_) => NotificationCenterModal(onNavigate: onNavigate),
     );
   }
 
   @override
-  ConsumerState<NotificationCenterModal> createState() => _NotificationCenterModalState();
+  ConsumerState<NotificationCenterModal> createState() =>
+      _NotificationCenterModalState();
 }
 
-class _NotificationCenterModalState extends ConsumerState<NotificationCenterModal> {
+class _NotificationCenterModalState
+    extends ConsumerState<NotificationCenterModal> {
   bool _filterOnlyUnread = false;
 
-  IconData _iconForType(String type) {
-    switch (type) {
-      case 'operational':
-      case 'assignment':
-        return Icons.handyman_outlined;
-      case 'authorization_request':
-      case 'estimate_ready':
-        return Icons.receipt_long_outlined;
-      case 'qc_result':
-        return Icons.fact_check_outlined;
-      case 'invoice':
-      case 'invoice_issued':
-      case 'payment_received':
-        return Icons.payments_outlined;
-      case 'handover_ready':
-        return Icons.key_outlined;
-      case 'reminder':
-        return Icons.alarm_outlined;
-      case 'service_update':
-      case 'service_status':
-      default:
-        return Icons.directions_car_outlined;
+  void _handleNotificationTap(NotificationItem item, String? fallbackRole) {
+    final notifier = ref.read(notificationsNotifierProvider.notifier);
+    if (!item.isRead) {
+      notifier.markAsRead(item.id);
     }
-  }
+    notifier.dismissPopup(item.id);
 
-  Color _colorForType(String type) {
-    switch (type) {
-      case 'qc_result':
-      case 'payment_received':
-      case 'handover_ready':
-        return AppColors.success;
-      case 'reminder':
-      case 'authorization_request':
-      case 'estimate_ready':
-        return AppColors.warning;
-      case 'operational':
-      case 'assignment':
-      case 'invoice':
-      case 'invoice_issued':
-        return AppColors.accentRed;
-      case 'service_update':
-      case 'service_status':
-      default:
-        return AppColors.info;
-    }
-  }
-
-  String _formatTimestamp(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
-    if (diff.inMinutes < 1) return 'Just now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    if (diff.inHours < 24) return '${diff.inHours}h ago';
-    return '${dt.day}/${dt.month}/${dt.year}';
+    final route = resolveNotificationRoute(item, fallbackRole: fallbackRole);
+    Navigator.of(context).maybePop();
+    (widget.onNavigate ?? appRouter.go)(route);
   }
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(notificationsNotifierProvider);
+    final authState = ref.watch(authNotifierProvider);
+    final fallbackRole = authState is AuthAuthenticated
+        ? authState.userProfile.role.name
+        : null;
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final surfaceColor = isDark ? AppColors.surfaceDark : AppColors.surfaceLight;
     final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
-    final textColor = isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
-    final subtextColor = isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+    final textColor =
+        isDark ? AppColors.textPrimaryDark : NotificationUiTokens.lightTitle;
+    final subtextColor = isDark
+        ? AppColors.textSecondaryDark
+        : NotificationUiTokens.lightMutedText;
+    final actionColor = isDark ? AppColors.dangerDark : AppColors.racingRed;
 
     final displayedNotifications = _filterOnlyUnread
         ? state.notifications.where((n) => !n.isRead).toList()
@@ -121,25 +101,31 @@ class _NotificationCenterModalState extends ConsumerState<NotificationCenterModa
 
           // Header
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Text(
                             'Notifications',
                             style: AppTypography.headlineMedium(color: textColor),
                           ),
-                          const SizedBox(width: 8),
                           if (state.unreadCount > 0)
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
                               decoration: BoxDecoration(
-                                color: AppColors.accentRed,
+                                color: AppColors.racingRed,
                                 borderRadius: BorderRadius.circular(10),
                               ),
                               child: Text(
@@ -153,77 +139,101 @@ class _NotificationCenterModalState extends ConsumerState<NotificationCenterModa
                             ),
                         ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 4),
                       Row(
                         children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: const BoxDecoration(
-                              color: AppColors.success,
-                              shape: BoxShape.circle,
-                            ),
+                          Icon(
+                            Icons.sensors,
+                            size: 13,
+                            color: isDark
+                                ? AppColors.successDark
+                                : AppColors.success,
                           ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'Realtime Connected',
-                            style: AppTypography.telemetrySmall(color: subtextColor),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              'Realtime Connected',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.telemetrySmall(
+                                color: subtextColor,
+                              ),
+                            ),
                           ),
                         ],
                       ),
                     ],
                   ),
                 ),
-                if (state.unreadCount > 0)
-                  TextButton.icon(
-                    key: const Key('mark_all_read_button'),
-                    onPressed: () {
-                      final auth = ref.read(authNotifierProvider);
-                      if (auth is AuthAuthenticated) {
-                        ref
-                            .read(notificationsNotifierProvider.notifier)
-                            .markAllAsRead(auth.userProfile.id);
-                      }
-                    },
-                    icon: const Icon(Icons.done_all, size: 16),
-                    label: const Text('Mark all read'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: AppColors.accentRed,
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
                 IconButton(
-                  icon: const Icon(Icons.close, size: 20),
+                  icon: Icon(Icons.close, size: 20, color: textColor),
                   tooltip: 'Close',
-                  onPressed: () => Navigator.of(context).pop(),
+                  constraints: const BoxConstraints(
+                    minWidth: 44,
+                    minHeight: 44,
+                  ),
+                  onPressed: () => Navigator.of(context).maybePop(),
                 ),
               ],
             ),
           ),
 
-          // Filter Tab Bar
+          // Filter Tab Bar & Bulk Action
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-            child: Row(
-              children: [
-                ChoiceChip(
-                  key: const Key('filter_all_chip'),
-                  label: Text('All (${state.notifications.length})'),
-                  selected: !_filterOnlyUnread,
-                  onSelected: (val) {
-                    if (val) setState(() => _filterOnlyUnread = false);
-                  },
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  key: const Key('filter_unread_chip'),
-                  label: Text('Unread (${state.unreadCount})'),
-                  selected: _filterOnlyUnread,
-                  onSelected: (val) {
-                    if (val) setState(() => _filterOnlyUnread = true);
-                  },
-                ),
-              ],
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ChoiceChip(
+                        key: const Key('filter_all_chip'),
+                        label: Text('All (${state.notifications.length})'),
+                        selected: !_filterOnlyUnread,
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        onSelected: (val) {
+                          if (val) setState(() => _filterOnlyUnread = false);
+                        },
+                      ),
+                      ChoiceChip(
+                        key: const Key('filter_unread_chip'),
+                        label: Text('Unread (${state.unreadCount})'),
+                        selected: _filterOnlyUnread,
+                        materialTapTargetSize: MaterialTapTargetSize.padded,
+                        onSelected: (val) {
+                          if (val) setState(() => _filterOnlyUnread = true);
+                        },
+                      ),
+                    ],
+                  ),
+                  if (state.unreadCount > 0)
+                    TextButton.icon(
+                      key: const Key('mark_all_read_button'),
+                      onPressed: () {
+                        final auth = ref.read(authNotifierProvider);
+                        if (auth is AuthAuthenticated) {
+                          ref
+                              .read(notificationsNotifierProvider.notifier)
+                              .markAllAsRead(auth.userProfile.id);
+                        }
+                      },
+                      icon: const Icon(Icons.done_all, size: 16),
+                      label: const Text('Mark all read'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: actionColor,
+                        minimumSize: const Size(44, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
 
@@ -233,7 +243,7 @@ class _NotificationCenterModalState extends ConsumerState<NotificationCenterModa
           Expanded(
             child: displayedNotifications.isEmpty
                 ? Center(
-                    child: Padding(
+                    child: SingleChildScrollView(
                       padding: const EdgeInsets.all(32.0),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -241,13 +251,14 @@ class _NotificationCenterModalState extends ConsumerState<NotificationCenterModa
                           Icon(
                             Icons.notifications_none_outlined,
                             size: 56,
-                            color: subtextColor.withValues(alpha: 0.4),
+                            color: subtextColor.withValues(alpha: 0.5),
                           ),
                           const SizedBox(height: 16),
                           Text(
                             _filterOnlyUnread
                                 ? 'No unread notifications'
                                 : 'No notifications yet',
+                            textAlign: TextAlign.center,
                             style: AppTypography.headlineSmall(color: textColor),
                           ),
                           const SizedBox(height: 6),
@@ -261,96 +272,112 @@ class _NotificationCenterModalState extends ConsumerState<NotificationCenterModa
                     ),
                   )
                 : ListView.separated(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
                     itemCount: displayedNotifications.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final item = displayedNotifications[index];
-                      final typeColor = _colorForType(item.type);
+                      final typeColor = accentColorForNotificationType(
+                        item.type,
+                        isDark: isDark,
+                      );
 
                       return PitCard(
                         padding: const EdgeInsets.all(12),
-                        child: InkWell(
-                          borderRadius: AppSpacing.roundedMedium,
-                          onTap: () {
-                            if (!item.isRead) {
-                              ref
-                                  .read(notificationsNotifierProvider.notifier)
-                                  .markAsRead(item.id);
-                            }
-                          },
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              // Type Icon
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: typeColor.withValues(alpha: 0.12),
-                                  borderRadius: AppSpacing.roundedSmall,
-                                  border: Border.all(
-                                    color: typeColor.withValues(alpha: 0.25),
-                                  ),
-                                ),
-                                child: Icon(
-                                  _iconForType(item.type),
-                                  color: typeColor,
-                                  size: 20,
+                        accentBorderLeft: !item.isRead ? typeColor : null,
+                        onTap: () => _handleNotificationTap(item, fallbackRole),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            // Type Icon
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: typeColor.withValues(alpha: 0.12),
+                                borderRadius: AppSpacing.roundedSmall,
+                                border: Border.all(
+                                  color: typeColor.withValues(alpha: 0.25),
                                 ),
                               ),
-                              const SizedBox(width: 12),
+                              child: Icon(
+                                iconForNotificationType(item.type),
+                                color: typeColor,
+                                size: 20,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
 
-                              // Text Details
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            item.title,
-                                            style: AppTypography.labelLarge(
-                                              color: textColor,
-                                              fontWeight: item.isRead
-                                                  ? FontWeight.w500
-                                                  : FontWeight.w700,
-                                            ),
+                            // Text Details
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          item.title,
+                                          style: AppTypography.labelLarge(
+                                            color: textColor,
+                                            fontWeight: item.isRead
+                                                ? FontWeight.w500
+                                                : FontWeight.w700,
                                           ),
                                         ),
-                                        Text(
-                                          _formatTimestamp(item.createdAt),
-                                          style: AppTypography.telemetrySmall(
-                                            color: subtextColor,
-                                          ),
-                                        ),
-                                        if (!item.isRead) ...[
-                                          const SizedBox(width: 6),
-                                          Container(
-                                            width: 8,
-                                            height: 8,
-                                            decoration: const BoxDecoration(
-                                              color: AppColors.accentRed,
-                                              shape: BoxShape.circle,
-                                            ),
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      item.message,
-                                      style: AppTypography.bodySmall(
-                                        color: isDark
-                                            ? AppColors.textPrimaryDark.withValues(alpha: 0.85)
-                                            : AppColors.textPrimaryLight,
                                       ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        formatNotificationRelativeTime(
+                                          item.createdAt,
+                                        ),
+                                        style: AppTypography.telemetrySmall(
+                                          color: subtextColor,
+                                        ),
+                                      ),
+                                      if (!item.isRead) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 6,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: AppColors.racingRed,
+                                            borderRadius:
+                                                AppSpacing.roundedSmall,
+                                          ),
+                                          child: const Text(
+                                            'UNREAD',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: 0.3,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    item.message,
+                                    style: AppTypography.bodySmall(
+                                      color: isDark
+                                          ? AppColors.textPrimaryDark
+                                              .withValues(alpha: 0.88)
+                                          : NotificationUiTokens.lightMutedText,
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       );
                     },
