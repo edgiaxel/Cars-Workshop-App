@@ -304,6 +304,290 @@ void main() {
       await tester.tap(publishBtn);
       await tester.pumpAndSettle();
       expect(find.text('Estimate published to customer.'), findsOneWidget);
+      expect(find.byKey(const Key('banner_estimate_readonly')), findsOneWidget);
+      expect(find.byKey(const Key('btn_save_draft')), findsNothing);
+      expect(find.byKey(const Key('btn_publish_estimate')), findsNothing);
+      expect(find.byKey(const Key('btn_bottom_save_draft')), findsNothing);
+      expect(find.byKey(const Key('btn_bottom_publish')), findsNothing);
+    });
+
+    testWidgets(
+        'filters ineligible order statuses and duplicate-primary-estimate orders from dropdown',
+        (tester) async {
+      final rawOrders = [
+        {
+          'id': 'so-insp-done',
+          'order_number': 'SO-ELIG-1',
+          'status': 'inspection_completed',
+          'customers': {'full_name': 'Alice'},
+          'vehicles': {'license_plate': 'B 1111 AA'},
+        },
+        {
+          'id': 'so-est-pend-clean',
+          'order_number': 'SO-ELIG-2',
+          'status': 'estimate_pending',
+          'customers': {'full_name': 'Bob'},
+          'vehicles': {'license_plate': 'B 2222 BB'},
+        },
+        {
+          'id': 'so-est-pend-sent',
+          'order_number': 'SO-BLOCKED-SENT',
+          'status': 'estimate_pending',
+          'customers': {'full_name': 'Charlie'},
+          'vehicles': {'license_plate': 'B 3333 CC'},
+        },
+        {
+          'id': 'so-est-rej',
+          'order_number': 'SO-ELIG-3',
+          'status': 'estimate_rejected',
+          'customers': {'full_name': 'Dana'},
+          'vehicles': {'license_plate': 'B 4444 DD'},
+        },
+        {
+          'id': 'so-approved',
+          'order_number': 'SO-BLOCKED-APPR',
+          'status': 'estimate_approved',
+        },
+        {
+          'id': 'so-inprog',
+          'order_number': 'SO-BLOCKED-INPROG',
+          'status': 'in_progress',
+        },
+        {
+          'id': 'so-qc',
+          'order_number': 'SO-BLOCKED-QC',
+          'status': 'qc_pending',
+        },
+        {
+          'id': 'so-done',
+          'order_number': 'SO-BLOCKED-DONE',
+          'status': 'completed',
+        },
+        {
+          'id': 'so-closed',
+          'order_number': 'SO-BLOCKED-CLOSED',
+          'status': 'closed',
+        },
+        {
+          'id': 'so-cancel',
+          'order_number': 'SO-BLOCKED-CANCEL',
+          'status': 'cancelled',
+        },
+      ];
+
+      final estimates = [
+        {
+          'service_order_id': 'so-est-pend-sent',
+          'status': 'sent',
+          'is_supplementary': false,
+        },
+        {
+          'service_order_id': 'so-est-pend-clean',
+          'status': 'draft',
+          'is_supplementary': false,
+        },
+        {
+          'service_order_id': 'so-est-pend-clean',
+          'status': 'sent',
+          'is_supplementary': true,
+        },
+        {
+          'service_order_id': 'so-est-rej',
+          'status': 'rejected',
+          'is_supplementary': false,
+        },
+      ];
+
+      final filtered = AdminEstimateBuilderScreen.filterEligibleOrders(
+        rawOrders,
+        estimates: estimates,
+      );
+
+      expect(
+        filtered.map((o) => o['id']).toList(),
+        ['so-insp-done', 'so-est-pend-clean', 'so-est-rej'],
+      );
+
+      tester.view.physicalSize = const Size(1200, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            estimateRepositoryProvider.overrideWithValue(
+              _FakeAdminEstimateRepository(),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminEstimateBuilderScreen(
+              initialEligibleOrders: [
+                rawOrders[0],
+                {...rawOrders[2], 'has_active_primary_estimate': true},
+                rawOrders[3],
+                rawOrders[4],
+                rawOrders[5],
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('dropdown_estimate_order_selector')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('SO-ELIG-1'), findsWidgets);
+      expect(find.textContaining('SO-ELIG-3'), findsWidgets);
+      expect(find.textContaining('SO-BLOCKED-SENT'), findsNothing);
+      expect(find.textContaining('SO-BLOCKED-APPR'), findsNothing);
+      expect(find.textContaining('SO-BLOCKED-INPROG'), findsNothing);
+    });
+
+    testWidgets(
+        'renders read-only banner and disables all edit controls for sent, approved, and rejected estimates',
+        (tester) async {
+      tester.view.physicalSize = const Size(1200, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      Widget buildWithStatus(EstimateStatus status) {
+        return ProviderScope(
+          overrides: [
+            estimateRepositoryProvider.overrideWithValue(
+              _FakeAdminEstimateRepository(),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminEstimateBuilderScreen(
+              key: ValueKey('est_status_$status'),
+              serviceOrderId: 'so-test-1',
+              initialEstimate: sampleEstimate.copyWith(status: status),
+              initialItems: sampleItems,
+              initialFindings: sampleFindings,
+              initialOrderInfo: sampleOrderInfo,
+            ),
+          ),
+        );
+      }
+
+      // 1. Sent estimate locks all edit controls
+      await tester.pumpWidget(buildWithStatus(EstimateStatus.sent));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('banner_estimate_readonly')), findsOneWidget);
+      expect(
+        find.text('Sent to Customer - Awaiting Authorization'),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('btn_readonly_next_step')), findsOneWidget);
+      expect(find.byKey(const Key('btn_save_draft')), findsNothing);
+      expect(find.byKey(const Key('btn_publish_estimate')), findsNothing);
+      expect(find.byKey(const Key('btn_bottom_save_draft')), findsNothing);
+      expect(find.byKey(const Key('btn_bottom_publish')), findsNothing);
+
+      expect(
+        tester
+            .widget<OutlinedButton>(find.byKey(const Key('btn_add_part')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(find.byKey(const Key('btn_add_labor')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(find.byKey(const Key('btn_add_package')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.byKey(const Key('btn_add_finding_line_0')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('btn_delete_item_0')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('btn_increment_qty_0')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('btn_decrement_qty_0')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<FilterChip>(find.byKey(const Key('item_optional_chip_0')))
+            .onSelected,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<TextFormField>(find.byKey(const Key('item_desc_field_0')))
+            .enabled,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<TextFormField>(
+              find.byKey(const Key('item_unit_price_field_0')),
+            )
+            .enabled,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<TextFormField>(find.byKey(const Key('field_discount_input')))
+            .enabled,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<TextFormField>(find.byKey(const Key('field_estimate_notes')))
+            .enabled,
+        isFalse,
+      );
+
+      // 2. Approved estimate shows OPEN WORKSHOP FLOOR CTA and renders cleanly at 375px
+      tester.view.physicalSize = const Size(375, 812);
+      await tester.pumpWidget(buildWithStatus(EstimateStatus.approved));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('banner_estimate_readonly')), findsOneWidget);
+      expect(
+        find.text('Approved by Customer - Ready for Workshop Dispatch'),
+        findsOneWidget,
+      );
+      expect(find.text('OPEN WORKSHOP FLOOR'), findsOneWidget);
+
+      // 3. Rejected estimate renders declined banner
+      await tester.pumpWidget(buildWithStatus(EstimateStatus.rejected));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Declined by Customer - Estimate Closed'),
+        findsOneWidget,
+      );
     });
   });
 }

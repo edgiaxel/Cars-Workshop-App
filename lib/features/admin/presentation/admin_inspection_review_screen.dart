@@ -14,6 +14,7 @@ import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
+import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
@@ -30,8 +31,11 @@ class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
     this.onCreateEstimate,
     this.initialAdditionalFindings,
     this.initialMechanics,
+    this.initialPrimaryEstimates,
     this.onAssignAdditionalInspectionOverride,
     this.onCreateSupplementaryEstimateOverride,
+    this.onAssignInspectionMechanicOverride,
+    this.onUpdateAdditionalFindingStatusOverride,
   });
 
   final String? serviceOrderId;
@@ -40,6 +44,7 @@ class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
   final VoidCallback? onCreateEstimate;
   final List<Map<String, dynamic>>? initialAdditionalFindings;
   final List<Map<String, dynamic>>? initialMechanics;
+  final List<Map<String, dynamic>>? initialPrimaryEstimates;
   final Future<void> Function(
     String serviceOrderId,
     String mechanicId,
@@ -51,6 +56,14 @@ class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
     required double taxPercent,
     String? notes,
   })? onCreateSupplementaryEstimateOverride;
+  final Future<void> Function(
+    String inspectionId,
+    String mechanicId,
+  )? onAssignInspectionMechanicOverride;
+  final Future<void> Function(
+    String findingId,
+    String status,
+  )? onUpdateAdditionalFindingStatusOverride;
 
   @override
   ConsumerState<AdminInspectionReviewScreen> createState() =>
@@ -59,8 +72,24 @@ class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
 
 class _AdminInspectionReviewScreenState
     extends ConsumerState<AdminInspectionReviewScreen> {
+  static const Set<String> _activeEstimateStatuses = {
+    'sent',
+    'approved',
+    'partially_approved',
+  };
+
+  static const Set<String> _lockedOrderStatuses = {
+    'estimate_approved',
+    'in_progress',
+    'qc_pending',
+    'completed',
+    'closed',
+    'cancelled',
+  };
+
   late final IInspectionRepository _repository;
   bool _isLoading = true;
+  bool _isAssigningMechanic = false;
   String? _errorMessage;
 
   List<Map<String, dynamic>> _availableInspections = [];
@@ -72,6 +101,8 @@ class _AdminInspectionReviewScreenState
   List<InspectionFinding> _findings = [];
   List<Map<String, dynamic>> _additionalFindings = [];
   List<Map<String, dynamic>> _mechanics = [];
+  List<Map<String, dynamic>> _primaryEstimates = [];
+  final Set<String> _updatingFindingIds = {};
   double _taxPercent = 11.0;
   String _activeFilter = 'ALL';
 
@@ -80,11 +111,20 @@ class _AdminInspectionReviewScreenState
     super.initState();
     _repository = widget.repository ?? ref.read(inspectionRepositoryProvider);
     if (widget.initialAdditionalFindings != null) {
-      _additionalFindings =
-          List<Map<String, dynamic>>.from(widget.initialAdditionalFindings!);
+      _additionalFindings = widget.initialAdditionalFindings!
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
     }
     if (widget.initialMechanics != null) {
-      _mechanics = List<Map<String, dynamic>>.from(widget.initialMechanics!);
+      _mechanics = widget.initialMechanics!
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    if (widget.initialPrimaryEstimates != null) {
+      _primaryEstimates = widget.initialPrimaryEstimates!
+          .map((e) => Map<String, dynamic>.from(e))
+          .where((e) => e['is_supplementary'] != true)
+          .toList();
     }
     _loadReviewData();
   }
@@ -146,6 +186,9 @@ class _AdminInspectionReviewScreenState
               if (widget.initialAdditionalFindings == null) {
                 _additionalFindings = [];
               }
+              if (widget.initialPrimaryEstimates == null) {
+                _primaryEstimates = [];
+              }
               _selectedInspectionId = null;
               _selectedOrderId = null;
               _isLoading = false;
@@ -178,6 +221,9 @@ class _AdminInspectionReviewScreenState
             _findings = [];
             if (widget.initialAdditionalFindings == null) {
               _additionalFindings = [];
+            }
+            if (widget.initialPrimaryEstimates == null) {
+              _primaryEstimates = [];
             }
             _isLoading = false;
           });
@@ -273,17 +319,36 @@ class _AdminInspectionReviewScreenState
     final client = _tryGetClient();
     if (client == null) return;
 
-    try {
-      final addRows = await client
-          .from('service_order_additional_findings')
-          .select(
-            'id, service_order_id, task_id, reported_by, title, description, severity, status, created_at, profiles(full_name)',
-          )
-          .eq('service_order_id', orderId)
-          .order('created_at', ascending: false);
-      _additionalFindings = List<Map<String, dynamic>>.from(addRows as List);
-    } catch (_) {
-      // Preserve existing state or leave empty when additional findings table is inaccessible.
+    if (widget.initialPrimaryEstimates == null) {
+      try {
+        final estRows = await client
+            .from('estimates')
+            .select(
+              'id, service_order_id, status, revision_number, is_supplementary, created_at',
+            )
+            .eq('service_order_id', orderId)
+            .order('revision_number', ascending: false);
+        _primaryEstimates = List<Map<String, dynamic>>.from(estRows as List)
+            .where((row) => row['is_supplementary'] != true)
+            .toList();
+      } catch (_) {}
+    }
+
+    if (widget.initialAdditionalFindings == null) {
+      try {
+        final addRows = await client
+            .from('service_order_additional_findings')
+            .select(
+              'id, service_order_id, task_id, reported_by, title, description, severity, status, created_at, profiles(full_name)',
+            )
+            .eq('service_order_id', orderId)
+            .order('created_at', ascending: false);
+        _additionalFindings = (addRows as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      } catch (_) {
+        // Preserve existing state or leave empty when additional findings table is inaccessible.
+      }
     }
 
     if (widget.initialMechanics == null && _mechanics.isEmpty) {
@@ -303,6 +368,47 @@ class _AdminInspectionReviewScreenState
         _taxPercent = rawTax.toDouble();
       }
     } catch (_) {}
+  }
+
+  Map<String, dynamic>? get _activePrimaryEstimate {
+    for (final est in _primaryEstimates) {
+      if (est['is_supplementary'] == true) continue;
+      final status = (est['status'] as String? ?? '').toLowerCase().trim();
+      if (_activeEstimateStatuses.contains(status)) {
+        return est;
+      }
+    }
+    return null;
+  }
+
+  bool get _isPrimaryEstimateLocked {
+    if (_activePrimaryEstimate != null) return true;
+    final orderStatus = (_telemetry?.status ?? '').toLowerCase().trim();
+    return _lockedOrderStatuses.contains(orderStatus);
+  }
+
+  bool get _canAssignInspectionMechanic =>
+      _inspection != null &&
+      _inspection!.status != InspectionStatus.completed &&
+      _inspection!.status != InspectionStatus.reviewed;
+
+  String? get _resolvedInspectionMechanicName {
+    final mechId = _inspection?.mechanicId;
+    if (mechId == null || mechId.isEmpty) return null;
+    for (final m in _mechanics) {
+      if (m['id'] == mechId) {
+        final name = (m['full_name'] as String?)?.trim();
+        if (name != null && name.isNotEmpty) return name;
+      }
+    }
+    for (final row in _availableInspections) {
+      if (row['id'] == _inspection?.id) {
+        final mech = row['mechanic'] as Map<String, dynamic>?;
+        final name = (mech?['full_name'] as String?)?.trim();
+        if (name != null && name.isNotEmpty) return name;
+      }
+    }
+    return mechId;
   }
 
   int get _criticalCount =>
@@ -328,6 +434,156 @@ class _AdminInspectionReviewScreenState
             .toList();
       default:
         return _findings;
+    }
+  }
+
+  Future<void> _openAssignInspectionMechanicDialog() async {
+    final inspection = _inspection;
+    if (inspection == null || !_canAssignInspectionMechanic) return;
+
+    final client = _tryGetClient();
+    if (_mechanics.isEmpty && client != null && widget.initialMechanics == null) {
+      try {
+        final loadedMechanics = await _fetchActiveMechanics(client);
+        if (mounted) {
+          setState(() => _mechanics = loadedMechanics);
+        }
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    final selectedMechanicId = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _AssignInspectionMechanicDialog(
+        orderNumber: _telemetry?.orderNumber ?? inspection.serviceOrderId,
+        currentMechanicId: inspection.mechanicId,
+        mechanics: _mechanics,
+      ),
+    );
+
+    if (selectedMechanicId == null || selectedMechanicId.isEmpty || !mounted) {
+      return;
+    }
+
+    setState(() => _isAssigningMechanic = true);
+    try {
+      if (widget.onAssignInspectionMechanicOverride != null) {
+        await widget.onAssignInspectionMechanicOverride!(
+          inspection.id,
+          selectedMechanicId,
+        );
+        if (mounted) {
+          setState(() {
+            _inspection = inspection.copyWith(mechanicId: selectedMechanicId);
+          });
+        }
+      } else {
+        final baseRepo = _repository;
+        final repo = baseRepo is InspectionRepository
+            ? baseRepo
+            : InspectionRepository(client);
+        final res = await repo.assignInspectionMechanic(
+          inspectionId: inspection.id,
+          mechanicId: selectedMechanicId,
+        );
+        if (res.isFailure) {
+          throw StateError(
+            res.exceptionOrNull?.message ?? 'Failed to assign mechanic.',
+          );
+        }
+        if (mounted && res.dataOrNull != null) {
+          setState(() => _inspection = res.dataOrNull);
+        }
+        if (client != null) {
+          final listRes = await _repository.fetchInspectionsList();
+          if (listRes.isSuccess && mounted) {
+            _availableInspections = listRes.dataOrNull ?? [];
+          }
+        }
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Inspection mechanic assigned.'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to assign mechanic: $e'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isAssigningMechanic = false);
+    }
+  }
+
+  Future<void> _updateAdditionalFindingStatus(
+    String findingId,
+    String nextStatus, {
+    bool showFeedback = true,
+  }) async {
+    if (findingId.isEmpty) return;
+    if (mounted) {
+      setState(() => _updatingFindingIds.add(findingId));
+    }
+    try {
+      if (widget.onUpdateAdditionalFindingStatusOverride != null) {
+        await widget.onUpdateAdditionalFindingStatusOverride!(
+          findingId,
+          nextStatus,
+        );
+      } else {
+        final client = _tryGetClient();
+        if (client == null) {
+          throw StateError('Supabase client is not initialized.');
+        }
+        await ServiceOperationsRepository(client: client)
+            .updateAdditionalFindingStatus(
+          findingId: findingId,
+          status: nextStatus,
+        );
+      }
+
+      if (mounted) {
+        setState(() {
+          for (var i = 0; i < _additionalFindings.length; i++) {
+            if (_additionalFindings[i]['id'] == findingId) {
+              _additionalFindings[i] = {
+                ..._additionalFindings[i],
+                'status': nextStatus,
+              };
+            }
+          }
+        });
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Finding marked as $nextStatus.'),
+              backgroundColor: AppColors.success,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted && showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update finding: $e'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _updatingFindingIds.remove(findingId));
+      }
     }
   }
 
@@ -461,18 +717,36 @@ class _AdminInspectionReviewScreenState
     }
   }
 
-  Future<void> _openSupplementaryEstimateDialog() async {
+  Future<void> _openSupplementaryEstimateDialog({
+    List<Map<String, dynamic>>? targetFindings,
+  }) async {
     final orderId =
         _telemetry?.orderId ?? _selectedOrderId ?? widget.serviceOrderId;
-    if (orderId == null || orderId.isEmpty || _additionalFindings.isEmpty) {
+    final seedSource = targetFindings ?? _additionalFindings;
+    if (orderId == null || orderId.isEmpty || seedSource.isEmpty) {
       return;
     }
+
+    final unresolved = seedSource.where((f) {
+      final status = (f['status'] as String? ?? 'reported').toLowerCase();
+      return status == 'reported' || status == 'reviewed';
+    }).toList();
+    final findingsForDialog = unresolved.isNotEmpty ? unresolved : seedSource;
+    final linkedFindingIds = findingsForDialog
+        .where((f) {
+          final status = (f['status'] as String? ?? 'reported').toLowerCase();
+          return status == 'reported' || status == 'reviewed';
+        })
+        .map((f) => f['id'] as String?)
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toList();
 
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => _SupplementaryEstimateDialog(
         orderNumber: _telemetry?.orderNumber ?? orderId,
-        additionalFindings: _additionalFindings,
+        additionalFindings: findingsForDialog,
         taxPercent: _taxPercent,
         onSubmit: ({
           required List<Map<String, dynamic>> items,
@@ -510,7 +784,7 @@ class _AdminInspectionReviewScreenState
                 'service_order_id': orderId,
                 'inspection_id': _inspection?.id,
                 'revision_number': maxRev + 1,
-                'status': 'sent',
+                'status': 'draft',
                 'is_supplementary': true,
                 'tax_percent': _taxPercent,
                 'subtotal_cents': subtotalCents,
@@ -541,35 +815,50 @@ class _AdminInspectionReviewScreenState
                 .toList(),
           );
 
-          final findingIds = _additionalFindings
-              .where((f) => (f['status'] as String? ?? 'reported') == 'reported')
-              .map((f) => f['id'] as String?)
-              .whereType<String>()
-              .where((id) => id.isNotEmpty)
-              .toList();
-          if (findingIds.isNotEmpty) {
-            try {
-              await supabase
-                  .from('service_order_additional_findings')
-                  .update({'status': 'estimated'})
-                  .inFilter('id', findingIds);
-            } catch (_) {}
-          }
+          await supabase.rpc(
+            'publish_estimate_to_customer',
+            params: {'p_estimate_id': estId},
+          );
         },
       ),
     );
 
     if (saved == true && mounted) {
+      final client = _tryGetClient();
+      for (final findingId in linkedFindingIds) {
+        if (widget.onUpdateAdditionalFindingStatusOverride != null ||
+            client != null) {
+          await _updateAdditionalFindingStatus(
+            findingId,
+            'estimated',
+            showFeedback: false,
+          );
+        } else {
+          setState(() {
+            for (var i = 0; i < _additionalFindings.length; i++) {
+              if (_additionalFindings[i]['id'] == findingId) {
+                _additionalFindings[i] = {
+                  ..._additionalFindings[i],
+                  'status': 'estimated',
+                };
+              }
+            }
+          });
+        }
+      }
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Supplementary estimate published to customer.'),
           backgroundColor: AppColors.success,
         ),
       );
-      await _loadReviewData(
-        overrideOrderId: orderId,
-        overrideInspectionId: _selectedInspectionId,
-      );
+      if (widget.initialAdditionalFindings == null && client != null) {
+        await _loadReviewData(
+          overrideOrderId: orderId,
+          overrideInspectionId: _selectedInspectionId,
+        );
+      }
     }
   }
 
@@ -964,6 +1253,60 @@ class _AdminInspectionReviewScreenState
               fontWeight: FontWeight.w500,
             ),
           ),
+          if (_inspection != null) ...[
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.engineering_outlined,
+                      size: 16,
+                      color: _resolvedInspectionMechanicName == null
+                          ? AppColors.warning
+                          : secondaryTextColor,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Inspector: ${_resolvedInspectionMechanicName ?? 'Unassigned'}',
+                      key: const Key('text_inspection_mechanic'),
+                      style: AppTypography.bodySmall(
+                        color: _resolvedInspectionMechanicName == null
+                            ? AppColors.warning
+                            : textColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                if (_canAssignInspectionMechanic)
+                  OutlinedButton.icon(
+                    key: const Key('btn_assign_inspection_mechanic'),
+                    onPressed: _isAssigningMechanic
+                        ? null
+                        : _openAssignInspectionMechanicDialog,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                      foregroundColor: AppColors.accentRed,
+                      side: const BorderSide(color: AppColors.accentRed),
+                    ),
+                    icon: _isAssigningMechanic
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.person_add_alt_1_outlined, size: 16),
+                    label: const Text('ASSIGN MECHANIC'),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -1342,6 +1685,23 @@ class _AdminInspectionReviewScreenState
     );
   }
 
+  StatusBadgeType _findingStatusBadgeType(String statusLower) {
+    switch (statusLower) {
+      case 'reported':
+        return StatusBadgeType.warning;
+      case 'reviewed':
+        return StatusBadgeType.info;
+      case 'estimated':
+        return StatusBadgeType.inProgress;
+      case 'resolved':
+      case 'approved':
+        return StatusBadgeType.success;
+      case 'dismissed':
+      default:
+        return StatusBadgeType.neutral;
+    }
+  }
+
   Widget _buildAdditionalFindingsSection(
     bool isDark,
     Color textColor,
@@ -1349,6 +1709,10 @@ class _AdminInspectionReviewScreenState
   ) {
     final activeOrderId =
         _telemetry?.orderId ?? _selectedOrderId ?? widget.serviceOrderId;
+    final openCount = _additionalFindings.where((f) {
+      final s = (f['status'] as String? ?? 'reported').toLowerCase();
+      return s == 'reported' || s == 'reviewed';
+    }).length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1373,8 +1737,12 @@ class _AdminInspectionReviewScreenState
             if (_additionalFindings.isNotEmpty) ...[
               const SizedBox(width: 8),
               StatusBadge(
-                label: '${_additionalFindings.length} REPORTED',
-                type: StatusBadgeType.warning,
+                label: openCount > 0
+                    ? '$openCount OPEN'
+                    : '${_additionalFindings.length} PROCESSED',
+                type: openCount > 0
+                    ? StatusBadgeType.warning
+                    : StatusBadgeType.success,
               ),
             ],
           ],
@@ -1406,10 +1774,15 @@ class _AdminInspectionReviewScreenState
           )
         else
           ..._additionalFindings.map((finding) {
+            final findingId = (finding['id'] as String?) ?? '';
             final severity =
                 (finding['severity'] as String? ?? 'medium').toLowerCase();
-            final status =
-                (finding['status'] as String? ?? 'reported').toUpperCase();
+            final statusLower =
+                (finding['status'] as String? ?? 'reported').toLowerCase().trim();
+            final status = statusLower.toUpperCase();
+            final isResolved =
+                statusLower == 'resolved' || statusLower == 'dismissed';
+            final isUpdating = _updatingFindingIds.contains(findingId);
             final title = (finding['title'] as String?) ?? 'Additional Finding';
             final description = (finding['description'] as String?) ?? '';
             final profileMap = finding['profiles'] as Map<String, dynamic>?;
@@ -1463,10 +1836,9 @@ class _AdminInspectionReviewScreenState
                                 type: severityBadge,
                               ),
                               StatusBadge(
+                                key: Key('badge_finding_status_$findingId'),
                                 label: status,
-                                type: status == 'APPROVED'
-                                    ? StatusBadgeType.success
-                                    : StatusBadgeType.neutral,
+                                type: _findingStatusBadgeType(statusLower),
                               ),
                             ],
                           ),
@@ -1487,6 +1859,68 @@ class _AdminInspectionReviewScreenState
                         color: secondaryTextColor,
                       ),
                     ),
+                    if (!isResolved && findingId.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          if (statusLower == 'reported')
+                            OutlinedButton.icon(
+                              key: Key('btn_mark_reviewed_finding_$findingId'),
+                              onPressed: isUpdating
+                                  ? null
+                                  : () => _updateAdditionalFindingStatus(
+                                        findingId,
+                                        'reviewed',
+                                      ),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(44, 44),
+                              ),
+                              icon: const Icon(
+                                Icons.fact_check_outlined,
+                                size: 16,
+                              ),
+                              label: const Text('MARK REVIEWED'),
+                            ),
+                          if (statusLower == 'reported' ||
+                              statusLower == 'reviewed')
+                            ElevatedButton.icon(
+                              key: Key(
+                                'btn_supplementary_estimate_finding_$findingId',
+                              ),
+                              onPressed: isUpdating
+                                  ? null
+                                  : () => _openSupplementaryEstimateDialog(
+                                        targetFindings: [finding],
+                                      ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.warning,
+                                foregroundColor: Colors.black,
+                                minimumSize: const Size(44, 44),
+                                elevation: 0,
+                              ),
+                              icon: const Icon(Icons.post_add_outlined, size: 16),
+                              label: const Text('SUPPLEMENTARY ESTIMATE'),
+                            ),
+                          TextButton.icon(
+                            key: Key('btn_dismiss_finding_$findingId'),
+                            onPressed: isUpdating
+                                ? null
+                                : () => _updateAdditionalFindingStatus(
+                                      findingId,
+                                      'dismissed',
+                                    ),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.danger,
+                              minimumSize: const Size(44, 44),
+                            ),
+                            icon: const Icon(Icons.close, size: 16),
+                            label: const Text('DISMISS'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1499,71 +1933,273 @@ class _AdminInspectionReviewScreenState
   Widget _buildActionBar() {
     final hasOrder = _telemetry != null ||
         (_selectedOrderId != null && _selectedOrderId!.isNotEmpty);
+    final orderId =
+        _telemetry?.orderId ?? _selectedOrderId ?? widget.serviceOrderId ?? '';
+    final activeEst = _activePrimaryEstimate;
+    final orderStatus = (_telemetry?.status ?? '').toLowerCase().trim();
+    final hasEstimatePendingFindings = _additionalFindings.any((f) {
+      final s = (f['status'] as String? ?? 'reported').toLowerCase().trim();
+      return s == 'reported' || s == 'reviewed';
+    });
 
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
+    final String lockExplanation;
+    if (activeEst != null) {
+      final rev = activeEst['revision_number'] ?? 1;
+      final estStatus =
+          (activeEst['status'] as String? ?? 'sent').toUpperCase().replaceAll('_', ' ');
+      lockExplanation =
+          'A primary estimate (Revision #$rev, $estStatus) already exists for this service order. Creating a duplicate primary estimate is locked.';
+    } else {
+      final orderLabel = orderStatus.toUpperCase().replaceAll('_', ' ');
+      lockExplanation =
+          'Service order status is $orderLabel. Repair execution or authorization is already underway, so creating a new primary estimate is locked.';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ElevatedButton.icon(
-          key: const Key('create-estimate-button'),
-          onPressed: _telemetry == null ? null : _navigateToEstimate,
+        if (_isPrimaryEstimateLocked) ...[
+          PitCard(
+            key: const Key('banner_estimate_locked'),
+            accentBorderLeft: AppColors.info,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.lock_outline,
+                      size: 20,
+                      color: AppColors.info,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'PRIMARY ESTIMATE LOCKED',
+                        style: AppTypography.labelLarge(
+                          color: AppColors.info,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  lockExplanation,
+                  style: AppTypography.bodySmall(),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    if (orderId.isNotEmpty)
+                      ElevatedButton.icon(
+                        key: const Key('btn_view_locked_estimate'),
+                        onPressed: () {
+                          GoRouter.maybeOf(context)?.go(
+                            '${RoutePaths.adminEstimateBuilder}?orderId=$orderId',
+                          );
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.info,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(44, 44),
+                          elevation: 0,
+                        ),
+                        icon: const Icon(Icons.visibility_outlined, size: 18),
+                        label: const Text('VIEW ESTIMATE'),
+                      ),
+                    OutlinedButton.icon(
+                      key: const Key('btn_open_workshop_floor_from_review'),
+                      onPressed: () {
+                        GoRouter.maybeOf(context)
+                            ?.go(RoutePaths.adminWorkshopFloor);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
+                      icon: const Icon(Icons.warehouse_outlined, size: 18),
+                      label: const Text('OPEN WORKSHOP FLOOR'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            if (!_isPrimaryEstimateLocked)
+              ElevatedButton.icon(
+                key: const Key('create-estimate-button'),
+                onPressed: _telemetry == null ? null : _navigateToEstimate,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.accentRed,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(44, 52),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: AppSpacing.roundedSmall,
+                  ),
+                  elevation: 0,
+                ),
+                icon: const Icon(Icons.calculate_outlined, size: 20),
+                label: Text(
+                  'CREATE ESTIMATE FROM FINDINGS',
+                  style: AppTypography.labelLarge(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            OutlinedButton.icon(
+              key: const Key('btn_assign_additional_inspection'),
+              onPressed:
+                  hasOrder ? _openAssignAdditionalInspectionDialog : null,
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(44, 52),
+                shape: RoundedRectangleBorder(
+                  borderRadius: AppSpacing.roundedSmall,
+                ),
+              ),
+              icon: const Icon(Icons.person_search_outlined, size: 20),
+              label: Text(
+                'ASSIGN ADDITIONAL INSPECTION',
+                style: AppTypography.labelLarge(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            if (hasEstimatePendingFindings)
+              ElevatedButton.icon(
+                key: const Key('btn_create_supplementary_estimate'),
+                onPressed:
+                    hasOrder ? () => _openSupplementaryEstimateDialog() : null,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.warning,
+                  foregroundColor: Colors.black,
+                  minimumSize: const Size(44, 52),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: AppSpacing.roundedSmall,
+                  ),
+                  elevation: 0,
+                ),
+                icon: const Icon(Icons.post_add_outlined, size: 20),
+                label: Text(
+                  'CREATE SUPPLEMENTARY ESTIMATE',
+                  style: AppTypography.labelLarge(
+                    color: Colors.black,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _AssignInspectionMechanicDialog extends StatefulWidget {
+  const _AssignInspectionMechanicDialog({
+    required this.orderNumber,
+    required this.currentMechanicId,
+    required this.mechanics,
+  });
+
+  final String orderNumber;
+  final String? currentMechanicId;
+  final List<Map<String, dynamic>> mechanics;
+
+  @override
+  State<_AssignInspectionMechanicDialog> createState() =>
+      _AssignInspectionMechanicDialogState();
+}
+
+class _AssignInspectionMechanicDialogState
+    extends State<_AssignInspectionMechanicDialog> {
+  String? _selectedMechanicId;
+
+  @override
+  void initState() {
+    super.initState();
+    final hasCurrent = widget.currentMechanicId != null &&
+        widget.mechanics.any((m) => m['id'] == widget.currentMechanicId);
+    if (hasCurrent) {
+      _selectedMechanicId = widget.currentMechanicId;
+    } else if (widget.mechanics.isNotEmpty) {
+      _selectedMechanicId = widget.mechanics.first['id'] as String?;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      title: Text(
+        'ASSIGN INSPECTION MECHANIC',
+        style: AppTypography.headlineSmall(),
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Service Order: ${widget.orderNumber}',
+              style: AppTypography.bodySmall(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            if (widget.mechanics.isEmpty)
+              const Text(
+                'No active mechanics found. Please add or configure a mechanic account first.',
+              )
+            else
+              DropdownButtonFormField<String>(
+                key: const Key('dropdown_inspection_mechanic'),
+                initialValue: _selectedMechanicId,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Technician *',
+                  border: OutlineInputBorder(),
+                ),
+                items: widget.mechanics.map((m) {
+                  final id = m['id'] as String? ?? '';
+                  final name = (m['full_name'] as String?) ??
+                      (m['phone_number'] as String?) ??
+                      id;
+                  return DropdownMenuItem<String>(
+                    value: id,
+                    child: Text(name, overflow: TextOverflow.ellipsis),
+                  );
+                }).toList(),
+                onChanged: (val) => setState(() => _selectedMechanicId = val),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          key: const Key('btn_confirm_inspection_mechanic'),
+          onPressed: widget.mechanics.isEmpty || _selectedMechanicId == null
+              ? null
+              : () => Navigator.of(context).pop(_selectedMechanicId),
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.accentRed,
             foregroundColor: Colors.white,
-            minimumSize: const Size(44, 52),
-            shape: RoundedRectangleBorder(
-              borderRadius: AppSpacing.roundedSmall,
-            ),
-            elevation: 0,
+            minimumSize: const Size(44, 48),
           ),
-          icon: const Icon(Icons.calculate_outlined, size: 20),
-          label: Text(
-            'CREATE ESTIMATE FROM FINDINGS',
-            style: AppTypography.labelLarge(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
+          child: const Text('CONFIRM MECHANIC'),
         ),
-        OutlinedButton.icon(
-          key: const Key('btn_assign_additional_inspection'),
-          onPressed: hasOrder ? _openAssignAdditionalInspectionDialog : null,
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(44, 52),
-            shape: RoundedRectangleBorder(
-              borderRadius: AppSpacing.roundedSmall,
-            ),
-          ),
-          icon: const Icon(Icons.person_search_outlined, size: 20),
-          label: Text(
-            'ASSIGN ADDITIONAL INSPECTION',
-            style: AppTypography.labelLarge(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-        if (_additionalFindings.isNotEmpty)
-          ElevatedButton.icon(
-            key: const Key('btn_create_supplementary_estimate'),
-            onPressed: hasOrder ? _openSupplementaryEstimateDialog : null,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.warning,
-              foregroundColor: Colors.black,
-              minimumSize: const Size(44, 52),
-              shape: RoundedRectangleBorder(
-                borderRadius: AppSpacing.roundedSmall,
-              ),
-              elevation: 0,
-            ),
-            icon: const Icon(Icons.post_add_outlined, size: 20),
-            label: Text(
-              'CREATE SUPPLEMENTARY ESTIMATE',
-              style: AppTypography.labelLarge(
-                color: Colors.black,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
       ],
     );
   }
@@ -1789,9 +2425,10 @@ class _SupplementaryEstimateDialogState
   @override
   void initState() {
     super.initState();
-    final unreported = widget.additionalFindings
-        .where((f) => (f['status'] as String? ?? 'reported') == 'reported')
-        .toList();
+    final unreported = widget.additionalFindings.where((f) {
+      final status = (f['status'] as String? ?? 'reported').toLowerCase();
+      return status == 'reported' || status == 'reviewed';
+    }).toList();
     final seed =
         unreported.isNotEmpty ? unreported : widget.additionalFindings;
 

@@ -63,6 +63,11 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     'Cosmetics',
   ];
 
+  bool get _isQcFinalized =>
+      _activeInspection != null &&
+      (_activeInspection!.status == QcStatus.passed ||
+          _activeInspection!.status == QcStatus.failed);
+
   @override
   void initState() {
     super.initState();
@@ -105,11 +110,15 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
       if (widget.serviceOrderId != null) {
         targetOrder = orders.where((o) => o.id == widget.serviceOrderId).firstOrNull;
       }
-      targetOrder ??= orders.firstOrNull;
+      if (targetOrder == null && widget.qcInspectionId == null) {
+        targetOrder = orders.firstOrNull;
+      }
       _selectedOrder = targetOrder;
 
       if (targetOrder != null) {
         await _loadInspectionForOrder(targetOrder.id);
+      } else if (widget.qcInspectionId != null || widget.serviceOrderId != null) {
+        await _loadInspectionForOrder(widget.serviceOrderId ?? '');
       } else {
         setState(() {
           _activeInspection = null;
@@ -134,7 +143,24 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     if (!mounted) return;
 
     if (inspResult.isSuccess && inspResult.dataOrNull != null) {
-      _activeInspection = inspResult.dataOrNull;
+      final loaded = inspResult.dataOrNull!;
+      _activeInspection = loaded;
+      _selectedOrder ??= loaded.serviceOrder ??
+          ServiceOrderModel(
+            id: loaded.serviceOrderId,
+            orderNumber: loaded.orderNumber ?? loaded.serviceOrderId,
+            customerId: '',
+            vehicleId: '',
+            odometer: 0,
+            customerComplaint: '',
+            createdAt: loaded.createdAt,
+            updatedAt: loaded.updatedAt,
+            customerName: loaded.customerName,
+            customerPhone: loaded.customerPhone,
+            vehiclePlate: loaded.vehiclePlate,
+            vehicleMake: loaded.vehicleMake,
+            vehicleModel: loaded.vehicleModel,
+          );
       _syncChecklistState();
     } else {
       _activeInspection = null;
@@ -214,7 +240,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
   }
 
   Future<void> _passQualityControl() async {
-    if (_activeInspection == null) return;
+    if (_activeInspection == null || _isQcFinalized) return;
 
     final updatedItems = _buildUpdatedItemsList();
     final allPassed = updatedItems.isNotEmpty && updatedItems.every((i) => i.isPassed);
@@ -301,7 +327,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
   }
 
   void _passAllChecklistItems() {
-    if (_activeInspection == null) return;
+    if (_activeInspection == null || _isQcFinalized) return;
     setState(() {
       for (final item in _activeInspection!.items) {
         _itemPassStatus[item.id] = true;
@@ -310,7 +336,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
   }
 
   Future<void> _failAndReturnToRepair() async {
-    if (_activeInspection == null) return;
+    if (_activeInspection == null || _isQcFinalized) return;
 
     final reason = await showDialog<String>(
       context: context,
@@ -458,7 +484,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     Color borderColor,
     Color textColor,
   ) {
-    if (_pendingOrders.isEmpty) {
+    if (_pendingOrders.isEmpty && _activeInspection == null) {
       return Center(
         child: SingleChildScrollView(
           padding: AppSpacing.p16,
@@ -493,6 +519,18 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
                 ],
               ),
             ),
+          ),
+        ),
+      );
+    }
+
+    if (_pendingOrders.isEmpty && _activeInspection != null) {
+      return SingleChildScrollView(
+        padding: AppSpacing.p16,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 860),
+            child: _buildInspectionWorkspace(context, isDark, textColor),
           ),
         ),
       );
@@ -752,6 +790,11 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_isQcFinalized) ...[
+          _buildQcFinalizedBanner(context, isDark, textColor),
+          const SizedBox(height: AppSpacing.space12),
+        ],
+
         // 1. Vehicle & Order Header Card
         _buildOrderHeaderCard(isDark, textColor, totalCount, passedCount, progressFraction),
         const SizedBox(height: AppSpacing.space12),
@@ -762,11 +805,132 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
 
         // 3. General Inspection Notes Card
         _buildGeneralNotesCard(isDark, textColor),
-        const SizedBox(height: AppSpacing.space24),
+        if (!_isQcFinalized) ...[
+          const SizedBox(height: AppSpacing.space24),
 
-        // 4. Action Buttons: PASS and FAIL & RETURN
-        _buildActionButtonsBar(context, passedCount, totalCount),
+          // 4. Action Buttons: PASS and FAIL & RETURN
+          _buildActionButtonsBar(context, passedCount, totalCount),
+        ],
       ],
+    );
+  }
+
+  Widget _buildQcFinalizedBanner(
+    BuildContext context,
+    bool isDark,
+    Color textColor,
+  ) {
+    final insp = _activeInspection!;
+    final isPassed = insp.status == QcStatus.passed;
+    final accentColor = isPassed ? AppColors.success : AppColors.danger;
+    final defectNotes =
+        (insp.correctionNotes ?? insp.failureReason ?? '').trim();
+
+    return PitCard(
+      key: const Key('banner_qc_finalized'),
+      padding: AppSpacing.p16,
+      accentBorderLeft: accentColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isPassed
+                    ? Icons.verified_outlined
+                    : Icons.assignment_return_outlined,
+                color: accentColor,
+                size: 22,
+              ),
+              const SizedBox(width: AppSpacing.space8),
+              Expanded(
+                child: Text(
+                  isPassed
+                      ? 'QUALITY CONTROL PASSED - FINALIZED'
+                      : 'QUALITY CONTROL FAILED - RETURNED TO REPAIR',
+                  style: AppTypography.labelLarge(
+                    color: accentColor,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.space8),
+          Text(
+            isPassed
+                ? 'This Quality Control inspection has been finalized and locked. Proceed to invoicing or vehicle handover.'
+                : 'This Quality Control inspection failed and returned the vehicle to repair. Checklist controls are locked.',
+            style: AppTypography.bodySmall(
+              color: isDark
+                  ? AppColors.textSecondaryDark
+                  : AppColors.textSecondaryLight,
+            ),
+          ),
+          if (!isPassed && defectNotes.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.space8),
+            Text(
+              'Correction Notes: $defectNotes',
+              style: AppTypography.bodySmall(
+                color: textColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.space12),
+          Wrap(
+            spacing: AppSpacing.space8,
+            runSpacing: AppSpacing.space8,
+            children: isPassed
+                ? [
+                    ElevatedButton.icon(
+                      key: const Key('btn_qc_finalized_invoices'),
+                      onPressed: () {
+                        GoRouter.maybeOf(context)
+                            ?.go(RoutePaths.adminInvoices);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.success,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(44, 44),
+                        elevation: 0,
+                      ),
+                      icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                      label: const Text('OPEN INVOICES'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('btn_qc_finalized_handover'),
+                      onPressed: () {
+                        GoRouter.maybeOf(context)
+                            ?.go(RoutePaths.adminHandover);
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
+                      icon: const Icon(Icons.key_outlined, size: 18),
+                      label: const Text('OPEN HANDOVER'),
+                    ),
+                  ]
+                : [
+                    ElevatedButton.icon(
+                      key: const Key('btn_qc_finalized_workshop_floor'),
+                      onPressed: () {
+                        GoRouter.maybeOf(context)
+                            ?.go(RoutePaths.adminWorkshopFloor);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.accentRed,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(44, 44),
+                        elevation: 0,
+                      ),
+                      icon: const Icon(Icons.warehouse_outlined, size: 18),
+                      label: const Text('OPEN WORKSHOP FLOOR'),
+                    ),
+                  ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -842,9 +1006,17 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
                           color: textColor,
                         ),
                       ),
-                      const StatusBadge(
-                        label: 'QC IN PROGRESS',
-                        type: StatusBadgeType.warning,
+                      StatusBadge(
+                        label: _activeInspection!.status.isPassed
+                            ? 'QC PASSED'
+                            : _activeInspection!.status.isFailed
+                                ? 'QC FAILED'
+                                : 'QC IN PROGRESS',
+                        type: _activeInspection!.status.isPassed
+                            ? StatusBadgeType.success
+                            : _activeInspection!.status.isFailed
+                                ? StatusBadgeType.danger
+                                : StatusBadgeType.warning,
                       ),
                     ],
                   ),
@@ -911,7 +1083,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
               ),
             ),
           ),
-          if (totalCount > 0) ...[
+          if (totalCount > 0 && !_isQcFinalized) ...[
             const SizedBox(height: AppSpacing.space12),
             Align(
               alignment: Alignment.centerRight,
@@ -1067,46 +1239,57 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
                 ),
               ),
               const SizedBox(width: AppSpacing.space8),
-              // Pass / Fail Toggle Segment
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _buildToggleOption(
-                    key: Key('qc_toggle_fail_${item.id}'),
-                    label: 'FAIL',
-                    icon: Icons.close,
-                    isSelected: !isPassed,
-                    activeColor: AppColors.danger,
-                    onTap: () {
-                      setState(() {
-                        _itemPassStatus[item.id] = false;
-                      });
-                    },
+              // Pass / Fail Toggle Segment (locked once QC is finalized)
+              AbsorbPointer(
+                absorbing: _isQcFinalized,
+                child: Opacity(
+                  opacity: _isQcFinalized ? 0.65 : 1.0,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildToggleOption(
+                        key: Key('qc_toggle_fail_${item.id}'),
+                        label: 'FAIL',
+                        icon: Icons.close,
+                        isSelected: !isPassed,
+                        activeColor: AppColors.danger,
+                        onTap: _isQcFinalized
+                            ? null
+                            : () {
+                                setState(() {
+                                  _itemPassStatus[item.id] = false;
+                                });
+                              },
+                      ),
+                      const SizedBox(width: 6),
+                      _buildToggleOption(
+                        key: Key('qc_toggle_pass_${item.id}'),
+                        label: 'PASS',
+                        icon: Icons.check,
+                        isSelected: isPassed,
+                        activeColor: AppColors.success,
+                        onTap: _isQcFinalized
+                            ? null
+                            : () {
+                                setState(() {
+                                  _itemPassStatus[item.id] = true;
+                                });
+                              },
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  _buildToggleOption(
-                    key: Key('qc_toggle_pass_${item.id}'),
-                    label: 'PASS',
-                    icon: Icons.check,
-                    isSelected: isPassed,
-                    activeColor: AppColors.success,
-                    onTap: () {
-                      setState(() {
-                        _itemPassStatus[item.id] = true;
-                      });
-                    },
-                  ),
-                ],
+                ),
               ),
             ],
           ),
           // Optional item-level notes field
-          if (!isPassed)
+          if (!isPassed || (_isQcFinalized && (item.notes?.isNotEmpty ?? false)))
             Padding(
               padding: const EdgeInsets.only(top: 8.0),
               child: TextField(
                 key: Key('qc_item_notes_${item.id}'),
                 controller: _itemNoteControllers[item.id],
+                readOnly: _isQcFinalized,
                 style: AppTypography.bodySmall(),
                 decoration: InputDecoration(
                   hintText: 'Notes / defect observation for ${item.itemName}',
@@ -1127,7 +1310,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     required IconData icon,
     required bool isSelected,
     required Color activeColor,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
     return InkWell(
       key: key,
@@ -1191,6 +1374,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
           TextField(
             key: const Key('qc_general_notes_input'),
             controller: _generalNotesController,
+            readOnly: _isQcFinalized,
             maxLines: 3,
             decoration: const InputDecoration(
               hintText: 'Add road test observations, cosmetic remarks, or technician feedback...',
@@ -1207,6 +1391,9 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     int passedCount,
     int totalCount,
   ) {
+    if (_isQcFinalized) {
+      return const SizedBox.shrink();
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final isSmall = constraints.maxWidth < 600;
