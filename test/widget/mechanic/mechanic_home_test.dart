@@ -136,6 +136,87 @@ void main() {
         tester.getSize(find.byKey(const Key('btn_open_task_task-2'))).height,
         greaterThanOrEqualTo(44),
       );
+      expect(find.text('UNASSIGNED (CLAIM)'), findsOneWidget);
+      expect(find.byKey(const Key('section_active_operations')), findsOneWidget);
+      expect(find.byKey(const Key('section_completed_operations')), findsOneWidget);
     });
+
+    testWidgets(
+      'separates active vs completed inspections and active vs completed operations with UNASSIGNED (CLAIM) vs ASSIGNED TO YOU badges on 375px mobile',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final inspections = [
+          {
+            'id': 'insp-unassigned',
+            'service_order_id': 'so-10',
+            'mechanic_id': null,
+            'status': 'assigned',
+            'service_orders': null,
+          },
+          {
+            'id': 'insp-mine',
+            'service_order_id': 'so-11',
+            'mechanic_id': 'mech-1',
+            'status': 'in_progress',
+            'service_orders': {
+              'order_number': 'SO-202612-0011',
+              'assigned_bay': 'Bay 01',
+              'vehicles': {
+                'license_plate': 'B 1122 PIT',
+                'make': 'Honda',
+                'model': 'Jazz',
+              },
+            },
+          },
+          {
+            'id': 'insp-done',
+            'service_order_id': 'so-12',
+            'mechanic_id': 'mech-1',
+            'status': 'completed',
+            'summary': 'All brakes healthy',
+            'service_orders': {
+              'order_number': 'SO-202612-0012',
+              'assigned_bay': 'Bay 02',
+              'vehicles': {
+                'license_plate': 'B 3344 PIT',
+                'make': 'Toyota',
+                'model': 'Yaris',
+              },
+            },
+          },
+        ];
+
+        await tester.pumpWidget(
+          buildMechanicScreen(
+            inspections: inspections,
+            tasks: sampleTasks,
+            mechanicIdOverride: 'mech-1',
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('VEHICLE INSPECTIONS (2)'), findsOneWidget);
+        expect(find.text('UNASSIGNED (CLAIM)'), findsOneWidget);
+        expect(find.text('ASSIGNED TO YOU'), findsNWidgets(2));
+        expect(find.text('CLAIM & INSPECT'), findsOneWidget);
+        expect(find.text('CONTINUE INSPECTION'), findsOneWidget);
+        expect(find.text('COMPLETED INSPECTIONS (1)'), findsOneWidget);
+        expect(find.text('VIEW INSPECTION'), findsOneWidget);
+
+        expect(find.text('ACTIVE REPAIR OPERATIONS (1)'), findsOneWidget);
+        expect(find.text('COMPLETED OPERATIONS (1)'), findsOneWidget);
+
+        // Collapsing COMPLETED OPERATIONS hides completed task while keeping active task
+        await tester.ensureVisible(find.text('COMPLETED OPERATIONS (1)'));
+        await tester.tap(find.text('COMPLETED OPERATIONS (1)'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Front Brake Pad Replacement'), findsOneWidget);
+        expect(find.text('Oil & Filter Service'), findsNothing);
+      },
+    );
   });
 }

@@ -113,7 +113,7 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                 'service_orders(id, order_number, status, assigned_bay, customer_complaint, '
                 'vehicles(license_plate, make, model, year), customers(full_name))',
               )
-              .inFilter('status', ['assigned', 'in_progress'])
+              .inFilter('status', ['assigned', 'in_progress', 'completed', 'reviewed'])
               .or('mechanic_id.is.null,mechanic_id.eq.$mechanicId')
               .order('created_at', ascending: false)
               .then((r) => List<Map<String, dynamic>>.from(r as List));
@@ -124,7 +124,16 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
         inspFuture,
         tasksFuture,
       ]);
-      final rawInspections = results[0] as List<Map<String, dynamic>>;
+      final rawInspections = (results[0] as List<Map<String, dynamic>>)
+          .where((row) {
+            final status = (row['status'] as String? ?? '').toLowerCase();
+            final rowMech = row['mechanic_id'] as String?;
+            if (status == 'completed' || status == 'reviewed') {
+              return rowMech == mechanicId;
+            }
+            return true;
+          })
+          .toList();
       final loadedTasks = results[1] as List<ServiceOrderTaskModel>;
 
       if (!mounted) return;
@@ -142,6 +151,11 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     }
   }
 
+  bool _isCompletedInspection(Map<String, dynamic> row) {
+    final status = (row['status'] as String? ?? '').toLowerCase();
+    return status == 'completed' || status == 'reviewed';
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -153,9 +167,16 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     final mechanicName =
         auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
 
-    final assignedCount = _tasks.where((t) => !t.isCompleted).length;
-    final inProgressCount = _tasks.where((t) => t.isInProgress).length;
-    final completedCount = _tasks.where((t) => t.isCompleted).length;
+    final activeInspections =
+        _inspections.where((r) => !_isCompletedInspection(r)).toList();
+    final completedInspections =
+        _inspections.where(_isCompletedInspection).toList();
+    final activeTasks = _tasks.where((t) => !t.isCompleted).toList();
+    final completedTasks = _tasks.where((t) => t.isCompleted).toList();
+
+    final assignedCount = activeTasks.length;
+    final inProgressCount = activeTasks.where((t) => t.isInProgress).length;
+    final completedCount = completedTasks.length;
 
     return ResponsiveRoleScaffold(
       roleTitle: 'Mechanic Telemetry',
@@ -170,7 +191,7 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
       ),
       navItems: RoleNavigation.mechanicNavItems,
       telemetryNotice:
-          '${_inspections.length} INSPECTIONS • $assignedCount OPEN TASKS',
+          '${activeInspections.length} INSPECTIONS • $assignedCount OPEN TASKS',
       onLogout: () async {
         await ref.read(authNotifierProvider.notifier).signOut();
         if (context.mounted) context.go(RoutePaths.login);
@@ -238,22 +259,24 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                               isDark,
                               textColor,
                               mutedColor,
-                              _inspections.length,
+                              activeInspections.length,
                               assignedCount,
                               inProgressCount,
                               completedCount,
                             ),
-                            if (_inspections.isNotEmpty) ...[
+                            if (activeInspections.isNotEmpty) ...[
                               const SizedBox(height: 16),
                               _buildPendingInspectionBanner(
                                 isDark,
                                 textColor,
                                 mutedColor,
+                                activeInspections,
                               ),
                             ],
                             const SizedBox(height: 20),
                             Text(
-                              'VEHICLE INSPECTIONS (${_inspections.length})',
+                              'VEHICLE INSPECTIONS (${activeInspections.length})',
+                              key: const Key('section_active_inspections'),
                               style: AppTypography.labelLarge(
                                 color: textColor,
                                 fontWeight: FontWeight.w700,
@@ -264,21 +287,42 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                               isDark,
                               textColor,
                               mutedColor,
+                              activeInspections,
                             ),
+                            if (completedInspections.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              _buildCompletedInspectionsSection(
+                                isDark,
+                                textColor,
+                                mutedColor,
+                                completedInspections,
+                              ),
+                            ],
                             const SizedBox(height: 24),
                             Text(
-                              'ASSIGNED REPAIR OPERATIONS (${_tasks.length})',
+                              'ACTIVE REPAIR OPERATIONS (${activeTasks.length})',
+                              key: const Key('section_active_operations'),
                               style: AppTypography.labelLarge(
                                 color: textColor,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             const SizedBox(height: 10),
-                            _buildTasksSection(
+                            _buildActiveTasksSection(
                               isDark,
                               textColor,
                               mutedColor,
+                              activeTasks,
                             ),
+                            if (completedTasks.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              _buildCompletedOperationsSection(
+                                isDark,
+                                textColor,
+                                mutedColor,
+                                completedTasks,
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -347,11 +391,12 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     bool isDark,
     Color textColor,
     Color mutedColor,
+    List<Map<String, dynamic>> activeInspections,
   ) {
-    final first = _inspections.first;
+    final first = activeInspections.first;
     final firstId = first['id'] as String? ?? '';
     final firstOrderId = first['service_order_id'] as String? ?? '';
-    final count = _inspections.length;
+    final count = activeInspections.length;
 
     return PitCard(
       key: const Key('banner_pending_inspections'),
@@ -424,8 +469,9 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     bool isDark,
     Color textColor,
     Color mutedColor,
+    List<Map<String, dynamic>> activeInspections,
   ) {
-    if (_inspections.isEmpty) {
+    if (activeInspections.isEmpty) {
       return PitCard(
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
@@ -446,100 +492,182 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     }
 
     return Column(
-      children: _inspections.map((row) {
-        final inspId = row['id'] as String? ?? '';
-        final serviceOrderId = row['service_order_id'] as String? ?? '';
-        final isUnassigned = row['mechanic_id'] == null;
-        final so = row['service_orders'] as Map<String, dynamic>?;
-        final vehicle = so?['vehicles'] as Map<String, dynamic>?;
-        final customer = so?['customers'] as Map<String, dynamic>?;
-        final inspNote = (row['summary'] as String? ?? '').trim();
-
-        final titleText = so == null
-            ? 'Pending Vehicle Inspection (Unassigned)'
-            : '${so['order_number'] ?? 'Service Order'} • ${vehicle?['make'] ?? ''} ${vehicle?['model'] ?? ''}'
-                .trim();
-
-        final subtitleParts = <String>[
-          if (vehicle?['license_plate'] != null)
-            'Plate: ${vehicle!['license_plate']}',
-          if (customer?['full_name'] != null)
-            'Owner: ${customer!['full_name']}',
-          if (so?['assigned_bay'] != null) 'Bay: ${so!['assigned_bay']}',
-          if (so?['customer_complaint'] != null)
-            'Complaint: ${so!['customer_complaint']}',
-          if (inspNote.isNotEmpty) 'Note: $inspNote',
-          if (so == null)
-            'Tap Claim & Inspect to open full vehicle telemetry & diagnostic sheet.',
-        ];
-
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: PitCard(
-            accentBorderLeft:
-                isUnassigned ? AppColors.warning : AppColors.info,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    Text(
-                      titleText,
-                      style: AppTypography.headlineSmall(color: textColor),
-                    ),
-                    StatusBadge(
-                      label: isUnassigned ? 'AWAITING CLAIM' : 'IN PROGRESS',
-                      type: isUnassigned
-                          ? StatusBadgeType.warning
-                          : StatusBadgeType.inProgress,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  subtitleParts.join(' • '),
-                  style: AppTypography.bodySmall(color: mutedColor),
-                ),
-                const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  key: Key('btn_inspect_$inspId'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.accentRed,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 44),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: AppSpacing.roundedSmall,
-                    ),
-                  ),
-                  icon: Icon(
-                    isUnassigned ? Icons.assignment_ind : Icons.play_arrow,
-                    size: 18,
-                  ),
-                  label: Text(
-                    isUnassigned ? 'CLAIM & INSPECT' : 'CONTINUE INSPECTION',
-                  ),
-                  onPressed: () {
-                    context.go(
-                      '${RoutePaths.mechanicInspection}?orderId=$serviceOrderId&inspectionId=$inspId',
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        );
-      }).toList(),
+      children: activeInspections
+          .map((row) => _buildInspectionCard(row, isDark, textColor, mutedColor))
+          .toList(),
     );
   }
 
-  Widget _buildTasksSection(
+  Widget _buildCompletedInspectionsSection(
     bool isDark,
     Color textColor,
     Color mutedColor,
+    List<Map<String, dynamic>> completedInspections,
+  ) {
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        key: const Key('section_completed_inspections'),
+        initiallyExpanded: true,
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(top: 6),
+        title: Text(
+          'COMPLETED INSPECTIONS (${completedInspections.length})',
+          style: AppTypography.labelLarge(
+            color: mutedColor,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        children: completedInspections
+            .map(
+              (row) => _buildInspectionCard(
+                row,
+                isDark,
+                textColor,
+                mutedColor,
+                isCompleted: true,
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
+
+  Widget _buildInspectionCard(
+    Map<String, dynamic> row,
+    bool isDark,
+    Color textColor,
+    Color mutedColor, {
+    bool isCompleted = false,
+  }) {
+    final inspId = row['id'] as String? ?? '';
+    final serviceOrderId = row['service_order_id'] as String? ?? '';
+    final isUnassigned = row['mechanic_id'] == null;
+    final statusRaw = (row['status'] as String? ?? 'assigned').toLowerCase();
+    final so = row['service_orders'] as Map<String, dynamic>?;
+    final vehicle = so?['vehicles'] as Map<String, dynamic>?;
+    final customer = so?['customers'] as Map<String, dynamic>?;
+    final inspNote = (row['summary'] as String? ?? '').trim();
+
+    final titleText = so == null
+        ? (isCompleted
+            ? 'Completed Vehicle Inspection'
+            : 'Pending Vehicle Inspection (Unassigned)')
+        : '${so['order_number'] ?? 'Service Order'} • ${vehicle?['make'] ?? ''} ${vehicle?['model'] ?? ''}'
+            .trim();
+
+    final subtitleParts = <String>[
+      if (vehicle?['license_plate'] != null)
+        'Plate: ${vehicle!['license_plate']}',
+      if (customer?['full_name'] != null) 'Owner: ${customer!['full_name']}',
+      if (so?['assigned_bay'] != null) 'Bay: ${so!['assigned_bay']}',
+      if (so?['customer_complaint'] != null)
+        'Complaint: ${so!['customer_complaint']}',
+      if (inspNote.isNotEmpty) 'Note: $inspNote',
+      if (so == null && !isCompleted)
+        'Tap Claim & Inspect to open full vehicle telemetry & diagnostic sheet.',
+    ];
+
+    final StatusBadgeType statusType;
+    final String statusLabel;
+    if (isCompleted) {
+      statusType = StatusBadgeType.success;
+      statusLabel = statusRaw == 'reviewed' ? 'REVIEWED' : 'COMPLETED';
+    } else if (isUnassigned) {
+      statusType = StatusBadgeType.warning;
+      statusLabel = 'AWAITING CLAIM';
+    } else {
+      statusType = StatusBadgeType.inProgress;
+      statusLabel = statusRaw == 'in_progress' ? 'IN PROGRESS' : 'ASSIGNED';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: PitCard(
+        accentBorderLeft: isCompleted
+            ? AppColors.success
+            : (isUnassigned ? AppColors.warning : AppColors.info),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Text(
+                  titleText,
+                  style: AppTypography.headlineSmall(color: textColor),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    StatusBadge(
+                      label: isUnassigned
+                          ? 'UNASSIGNED (CLAIM)'
+                          : 'ASSIGNED TO YOU',
+                      type: isUnassigned
+                          ? StatusBadgeType.warning
+                          : StatusBadgeType.info,
+                    ),
+                    StatusBadge(
+                      label: statusLabel,
+                      type: statusType,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              subtitleParts.join(' • '),
+              style: AppTypography.bodySmall(color: mutedColor),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              key: Key('btn_inspect_$inspId'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: isCompleted
+                    ? (isDark
+                        ? AppColors.surfaceElevatedDark
+                        : AppColors.graphitePrimary)
+                    : AppColors.accentRed,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: AppSpacing.roundedSmall,
+                ),
+              ),
+              icon: Icon(
+                isCompleted
+                    ? Icons.visibility_outlined
+                    : (isUnassigned ? Icons.assignment_ind : Icons.play_arrow),
+                size: 18,
+              ),
+              label: Text(
+                isCompleted
+                    ? 'VIEW INSPECTION'
+                    : (isUnassigned ? 'CLAIM & INSPECT' : 'CONTINUE INSPECTION'),
+              ),
+              onPressed: () {
+                context.go(
+                  '${RoutePaths.mechanicInspection}?orderId=$serviceOrderId&inspectionId=$inspId',
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveTasksSection(
+    bool isDark,
+    Color textColor,
+    Color mutedColor,
+    List<ServiceOrderTaskModel> activeTasks,
   ) {
     if (_tasks.isEmpty) {
       return PitCard(
@@ -561,121 +689,194 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
       );
     }
 
+    if (activeTasks.isEmpty) {
+      return PitCard(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
+          child: Row(
+            children: [
+              Icon(Icons.check_circle_outline, color: mutedColor, size: 24),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'No active repair operations queued right now.',
+                  style: AppTypography.bodyMedium(color: mutedColor),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final currentMechId = _currentMechanicId;
-
     return Column(
-      children: _tasks.map((task) {
-        Color statusColor = AppColors.info;
-        if (task.isCompleted) statusColor = AppColors.success;
-        if (task.isInProgress) statusColor = AppColors.accentRed;
-        if (task.isPaused) statusColor = AppColors.warning;
+      children: activeTasks
+          .map(
+            (task) => _buildTaskCard(
+              task,
+              isDark,
+              textColor,
+              mutedColor,
+              currentMechId,
+            ),
+          )
+          .toList(),
+    );
+  }
 
-        Color priorityColor = AppColors.info;
-        if (task.priority == TaskPriority.urgent) {
-          priorityColor = AppColors.danger;
-        } else if (task.priority == TaskPriority.high) {
-          priorityColor = AppColors.warning;
-        } else if (task.priority == TaskPriority.low) {
-          priorityColor = mutedColor;
-        }
+  Widget _buildCompletedOperationsSection(
+    bool isDark,
+    Color textColor,
+    Color mutedColor,
+    List<ServiceOrderTaskModel> completedTasks,
+  ) {
+    final currentMechId = _currentMechanicId;
+    return Theme(
+      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        key: const Key('section_completed_operations'),
+        initiallyExpanded: true,
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: const EdgeInsets.only(top: 6),
+        title: Text(
+          'COMPLETED OPERATIONS (${completedTasks.length})',
+          style: AppTypography.labelLarge(
+            color: mutedColor,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        children: completedTasks
+            .map(
+              (task) => _buildTaskCard(
+                task,
+                isDark,
+                textColor,
+                mutedColor,
+                currentMechId,
+              ),
+            )
+            .toList(),
+      ),
+    );
+  }
 
-        final doneChecks = task.checklists.where((c) => c.isCompleted).length;
-        final totalChecks = task.checklists.length;
-        final isHelperTask =
-            currentMechId.isNotEmpty &&
-            task.assignedMechanicId != null &&
-            task.assignedMechanicId != currentMechId;
+  Widget _buildTaskCard(
+    ServiceOrderTaskModel task,
+    bool isDark,
+    Color textColor,
+    Color mutedColor,
+    String currentMechId,
+  ) {
+    Color statusColor = AppColors.info;
+    if (task.isCompleted) statusColor = AppColors.success;
+    if (task.isInProgress) statusColor = AppColors.accentRed;
+    if (task.isPaused) statusColor = AppColors.warning;
 
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: PitCard(
-            accentBorderLeft: statusColor,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    Color priorityColor = AppColors.info;
+    if (task.priority == TaskPriority.urgent) {
+      priorityColor = AppColors.danger;
+    } else if (task.priority == TaskPriority.high) {
+      priorityColor = AppColors.warning;
+    } else if (task.priority == TaskPriority.low) {
+      priorityColor = mutedColor;
+    }
+
+    final doneChecks = task.checklists.where((c) => c.isCompleted).length;
+    final totalChecks = task.checklists.length;
+    final isHelperTask =
+        currentMechId.isNotEmpty &&
+        task.assignedMechanicId != null &&
+        task.assignedMechanicId != currentMechId;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: PitCard(
+        accentBorderLeft: statusColor,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
               children: [
+                Text(
+                  task.title,
+                  style: AppTypography.headlineSmall(color: textColor),
+                ),
                 Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
+                  spacing: 6,
                   runSpacing: 6,
                   children: [
-                    Text(
-                      task.title,
-                      style: AppTypography.headlineSmall(color: textColor),
+                    StatusBadge(
+                      label: 'PRIORITY: ${task.priority.name.toUpperCase()}',
+                      color: priorityColor,
                     ),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        StatusBadge(
-                          label: 'PRIORITY: ${task.priority.name.toUpperCase()}',
-                          color: priorityColor,
-                        ),
-                        StatusBadge(
-                          label: task.status.label.toUpperCase(),
-                          color: statusColor,
-                        ),
-                      ],
+                    StatusBadge(
+                      label: task.status.label.toUpperCase(),
+                      color: statusColor,
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  [
-                    if (task.orderNumber != null) task.orderNumber!,
-                    if (task.vehiclePlate != null) task.vehiclePlate!,
-                    if (task.vehicleModel != null) task.vehicleModel!,
-                    'Est: ${task.estimatedDurationMinutes}m',
-                    '$doneChecks / $totalChecks checks done',
-                    if (isHelperTask)
-                      'Team Support${task.assignedMechanicName != null ? " (Lead: ${task.assignedMechanicName})" : ""}',
-                  ].join(' • '),
-                  style: AppTypography.bodySmall(color: mutedColor),
-                ),
-                if (task.description != null &&
-                    task.description!.trim().isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    task.description!,
-                    style: AppTypography.bodySmall(color: textColor),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                ElevatedButton.icon(
-                  key: Key('btn_open_task_${task.id}'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: task.isCompleted
-                        ? (isDark
-                            ? AppColors.surfaceElevatedDark
-                            : AppColors.graphitePrimary)
-                        : AppColors.accentRed,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 44),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: AppSpacing.roundedSmall,
-                    ),
-                  ),
-                  icon: Icon(
-                    task.status == TaskStatus.assigned ||
-                            task.status == TaskStatus.pending
-                        ? Icons.play_arrow
-                        : Icons.build_outlined,
-                    size: 18,
-                  ),
-                  label: Text(
-                    task.isCompleted ? 'VIEW WORKSPACE' : 'OPEN WORKSPACE',
-                  ),
-                  onPressed: () {
-                    context.go(
-                      '${RoutePaths.mechanicOperation}?taskId=${task.id}',
-                    );
-                  },
-                ),
               ],
             ),
-          ),
-        );
-      }).toList(),
+            const SizedBox(height: 6),
+            Text(
+              [
+                if (task.orderNumber != null) task.orderNumber!,
+                if (task.vehiclePlate != null) task.vehiclePlate!,
+                if (task.vehicleModel != null) task.vehicleModel!,
+                'Est: ${task.estimatedDurationMinutes}m',
+                '$doneChecks / $totalChecks checks done',
+                if (isHelperTask)
+                  'Team Support${task.assignedMechanicName != null ? " (Lead: ${task.assignedMechanicName})" : ""}',
+              ].join(' • '),
+              style: AppTypography.bodySmall(color: mutedColor),
+            ),
+            if (task.description != null &&
+                task.description!.trim().isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                task.description!,
+                style: AppTypography.bodySmall(color: textColor),
+              ),
+            ],
+            const SizedBox(height: 12),
+            ElevatedButton.icon(
+              key: Key('btn_open_task_${task.id}'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: task.isCompleted
+                    ? (isDark
+                        ? AppColors.surfaceElevatedDark
+                        : AppColors.graphitePrimary)
+                    : AppColors.accentRed,
+                foregroundColor: Colors.white,
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: AppSpacing.roundedSmall,
+                ),
+              ),
+              icon: Icon(
+                task.status == TaskStatus.assigned ||
+                        task.status == TaskStatus.pending
+                    ? Icons.play_arrow
+                    : Icons.build_outlined,
+                size: 18,
+              ),
+              label: Text(
+                task.isCompleted ? 'VIEW WORKSPACE' : 'OPEN WORKSPACE',
+              ),
+              onPressed: () {
+                context.go(
+                  '${RoutePaths.mechanicOperation}?taskId=${task.id}',
+                );
+              },
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

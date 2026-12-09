@@ -11,10 +11,14 @@ import 'package:pitmate/features/service_operations/data/models/service_order_ta
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
 
 class FakeServiceOperationsRepository extends ServiceOperationsRepository {
-  FakeServiceOperationsRepository(this._task);
+  FakeServiceOperationsRepository(
+    this._task, {
+    List<TaskAssistanceRequestModel>? initialAssistance,
+  }) : _assistance = List.from(initialAssistance ?? const []);
 
   ServiceOrderTaskModel _task;
   final List<AdditionalFindingModel> _findings = [];
+  final List<TaskAssistanceRequestModel> _assistance;
   int fetchTasksCalls = 0;
 
   @override
@@ -143,6 +147,37 @@ class FakeServiceOperationsRepository extends ServiceOperationsRepository {
   }) async {
     return List.unmodifiable(_findings);
   }
+
+  @override
+  Future<void> requestAssistance({
+    required String taskId,
+    required String reason,
+    String? helperId,
+  }) async {
+    _assistance.insert(
+      0,
+      TaskAssistanceRequestModel(
+        id: 'assist-${_assistance.length + 1}',
+        taskId: taskId,
+        requestedBy: 'mech-1',
+        helperMechanicId: helperId,
+        reason: reason,
+        status: 'pending',
+        createdAt: DateTime(2026, 12, 1, 9, 50),
+      ),
+    );
+  }
+
+  @override
+  Future<List<TaskAssistanceRequestModel>> fetchAssistanceRequests({
+    String? serviceOrderId,
+    String? taskId,
+    String? status,
+  }) async {
+    return _assistance
+        .where((a) => taskId == null || a.taskId == taskId)
+        .toList();
+  }
 }
 
 class FakePartOperationsRepository extends PartOperationsRepository {
@@ -153,6 +188,8 @@ class FakePartOperationsRepository extends PartOperationsRepository {
 
   final List<PartRequestModel> requests;
   final List<ServiceTaskPartConsumptionModel> consumptions;
+  int consumeCalls = 0;
+  Map<String, dynamic>? lastConsumeArgs;
 
   @override
   Future<List<PartRequestModel>> fetchRequests({
@@ -167,6 +204,23 @@ class FakePartOperationsRepository extends PartOperationsRepository {
     String taskId,
   ) async {
     return consumptions;
+  }
+
+  @override
+  Future<Map<String, dynamic>> consumeAndReturnParts({
+    required String taskId,
+    required String partId,
+    required int consumedQty,
+    required int returnedQty,
+  }) async {
+    consumeCalls++;
+    lastConsumeArgs = {
+      'taskId': taskId,
+      'partId': partId,
+      'consumedQty': consumedQty,
+      'returnedQty': returnedQty,
+    };
+    return {'success': true};
   }
 }
 
@@ -377,6 +431,337 @@ void main() {
         expect(find.text('ADDITIONAL FINDINGS (1)'), findsOneWidget);
         expect(find.text('Cracked brake hose boot'), findsOneWidget);
         expect(find.text('Inspect caliper slide pins'), findsOneWidget);
+      },
+    );
+  });
+
+  group('OperationWorkspaceScreen M9 Guards & Usage Bounds', () {
+    testWidgets(
+      'completed task locks checklists, hides all operation action buttons, and renders timestamps + BACK TO MY QUEUE',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final completedTask = buildInitialTask().copyWith(
+          status: TaskStatus.completed,
+          startedAt: DateTime(2026, 12, 1, 9, 0),
+          completedAt: DateTime(2026, 12, 1, 10, 15),
+          actualDurationMinutes: 75,
+        );
+        final opsRepo = FakeServiceOperationsRepository(completedTask);
+        final partRepo = FakePartOperationsRepository();
+
+        await tester.pumpWidget(buildScreen(opsRepo, partRepo));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('banner_task_completed')), findsOneWidget);
+        expect(find.textContaining('Started:'), findsOneWidget);
+        expect(find.textContaining('Completed:'), findsOneWidget);
+        expect(find.text('Duration: 75 min'), findsOneWidget);
+        final backBtn = find.byKey(const Key('btn_back_to_queue'));
+        expect(backBtn, findsOneWidget);
+        expect(find.text('BACK TO MY QUEUE'), findsOneWidget);
+        expect(tester.getSize(backBtn).height, greaterThanOrEqualTo(44));
+
+        // Checklists are visible but locked
+        final chk1 = tester.widget<CheckboxListTile>(
+          find.byKey(const Key('chk_item_chk-1')),
+        );
+        expect(chk1.onChanged, isNull);
+
+        // All 8 action buttons are hidden
+        expect(find.byKey(const Key('btn_start_operation')), findsNothing);
+        expect(find.byKey(const Key('btn_pause_operation')), findsNothing);
+        expect(find.byKey(const Key('btn_resume_operation')), findsNothing);
+        expect(find.byKey(const Key('btn_complete_work')), findsNothing);
+        expect(find.byKey(const Key('btn_request_part')), findsNothing);
+        expect(
+          find.byKey(const Key('btn_open_part_consumption_dialog')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('btn_report_finding')), findsNothing);
+        expect(find.byKey(const Key('btn_request_assistance')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'displays live task assistance status with helper name and reloads on new assistance request',
+      (tester) async {
+        final opsRepo = FakeServiceOperationsRepository(
+          buildInitialTask().copyWith(status: TaskStatus.inProgress),
+          initialAssistance: [
+            TaskAssistanceRequestModel(
+              id: 'assist-1',
+              taskId: 'task-1',
+              requestedBy: 'mech-1',
+              helperMechanicId: 'mech-helper',
+              helperName: 'Budi Santoso',
+              reason: 'Need second technician to bleed brake lines',
+              status: 'accepted',
+              createdAt: DateTime(2026, 12, 1, 9, 10),
+            ),
+          ],
+        );
+        final partRepo = FakePartOperationsRepository();
+
+        await tester.pumpWidget(buildScreen(opsRepo, partRepo));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('card_task_assistance_status')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Need second technician to bleed brake lines'),
+          findsOneWidget,
+        );
+        expect(find.text('ACCEPTED'), findsOneWidget);
+        expect(find.text('Helper: Budi Santoso'), findsOneWidget);
+
+        // Request new assistance and verify reload
+        final assistBtn = find.byKey(const Key('btn_request_assistance'));
+        await tester.ensureVisible(assistBtn);
+        await tester.tap(assistBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('input_assistance_reason')),
+          'Need torque multiplier',
+        );
+        await tester.tap(find.byKey(const Key('btn_submit_assistance_dialog')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Need torque multiplier'), findsOneWidget);
+        expect(find.text('PENDING'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Record Part Usage disables confirm with empty notice when remaining issued is zero',
+      (tester) async {
+        final opsRepo = FakeServiceOperationsRepository(
+          buildInitialTask().copyWith(status: TaskStatus.inProgress),
+        );
+        final partRepo = FakePartOperationsRepository(
+          requests: [
+            PartRequestModel(
+              id: 'req-1',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-1',
+              requestedBy: 'mech-1',
+              quantityRequested: 2,
+              quantityFulfilled: 2,
+              status: 'fulfilled',
+              partSku: 'PAD-01',
+              partName: 'Brake Pad',
+              partUnit: 'set',
+              createdAt: DateTime(2026, 12, 1, 8, 10),
+              updatedAt: DateTime(2026, 12, 1, 8, 20),
+            ),
+            PartRequestModel(
+              id: 'req-2',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-2',
+              requestedBy: 'mech-1',
+              quantityRequested: 1,
+              quantityFulfilled: 0,
+              status: 'pending',
+              partSku: 'OIL-01',
+              partName: 'Brake Fluid',
+              partUnit: 'btl',
+              createdAt: DateTime(2026, 12, 1, 8, 15),
+              updatedAt: DateTime(2026, 12, 1, 8, 15),
+            ),
+          ],
+          consumptions: [
+            ServiceTaskPartConsumptionModel(
+              id: 'cons-1',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-1',
+              quantityIssued: 2,
+              quantityConsumed: 2,
+              quantityReturned: 0,
+              unitCostCents: 10000000,
+              totalCostCents: 20000000,
+              recordedBy: 'mech-1',
+              createdAt: DateTime(2026, 12, 1, 8, 30),
+              partSku: 'PAD-01',
+              partName: 'Brake Pad',
+              partUnit: 'set',
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(buildScreen(opsRepo, partRepo));
+        await tester.pumpAndSettle();
+
+        final recordBtn = find.byKey(
+          const Key('btn_open_part_consumption_dialog'),
+        );
+        await tester.ensureVisible(recordBtn);
+        await tester.tap(recordBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('notice_no_unrecorded_parts')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'No unrecorded issued parts available for this task. Request and wait for Admin issuance first.',
+          ),
+          findsOneWidget,
+        );
+        final confirmBtn = tester.widget<ElevatedButton>(
+          find.byKey(const Key('btn_submit_part_consumption')),
+        );
+        expect(confirmBtn.onPressed, isNull);
+      },
+    );
+
+    testWidgets(
+      'Record Part Usage strictly bounds quantities to remaining unrecorded issued stock',
+      (tester) async {
+        final opsRepo = FakeServiceOperationsRepository(
+          buildInitialTask().copyWith(status: TaskStatus.inProgress),
+        );
+        final partRepo = FakePartOperationsRepository(
+          requests: [
+            PartRequestModel(
+              id: 'req-1',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-1',
+              requestedBy: 'mech-1',
+              quantityRequested: 3,
+              quantityFulfilled: 3,
+              status: 'fulfilled',
+              partSku: 'PAD-01',
+              partName: 'Brake Pad',
+              partUnit: 'set',
+              createdAt: DateTime(2026, 12, 1, 8, 10),
+              updatedAt: DateTime(2026, 12, 1, 8, 20),
+            ),
+            PartRequestModel(
+              id: 'req-2',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-1',
+              requestedBy: 'mech-1',
+              quantityRequested: 4,
+              quantityFulfilled: 2,
+              status: 'partially_fulfilled',
+              partSku: 'PAD-01',
+              partName: 'Brake Pad',
+              partUnit: 'set',
+              createdAt: DateTime(2026, 12, 1, 8, 25),
+              updatedAt: DateTime(2026, 12, 1, 8, 30),
+            ),
+            // Fully recorded part-2 should NOT appear
+            PartRequestModel(
+              id: 'req-3',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-2',
+              requestedBy: 'mech-1',
+              quantityRequested: 1,
+              quantityFulfilled: 1,
+              status: 'fulfilled',
+              partSku: 'OIL-01',
+              partName: 'Brake Fluid',
+              partUnit: 'btl',
+              createdAt: DateTime(2026, 12, 1, 8, 25),
+              updatedAt: DateTime(2026, 12, 1, 8, 30),
+            ),
+          ],
+          consumptions: [
+            ServiceTaskPartConsumptionModel(
+              id: 'cons-1',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-1',
+              quantityIssued: 2,
+              quantityConsumed: 2,
+              quantityReturned: 0,
+              unitCostCents: 10000000,
+              totalCostCents: 20000000,
+              recordedBy: 'mech-1',
+              createdAt: DateTime(2026, 12, 1, 8, 35),
+            ),
+            ServiceTaskPartConsumptionModel(
+              id: 'cons-2',
+              serviceOrderId: 'so-1',
+              taskId: 'task-1',
+              partId: 'part-2',
+              quantityIssued: 1,
+              quantityConsumed: 1,
+              quantityReturned: 0,
+              unitCostCents: 5000000,
+              totalCostCents: 5000000,
+              recordedBy: 'mech-1',
+              createdAt: DateTime(2026, 12, 1, 8, 36),
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(buildScreen(opsRepo, partRepo));
+        await tester.pumpAndSettle();
+
+        final recordBtn = find.byKey(
+          const Key('btn_open_part_consumption_dialog'),
+        );
+        await tester.ensureVisible(recordBtn);
+        await tester.tap(recordBtn);
+        await tester.pumpAndSettle();
+
+        // Remaining for part-1: (3 + 2) - 2 = 3
+        expect(find.text('Remaining issued: 3'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('dropdown_consume_part')),
+            matching: find.textContaining('Brake Fluid'),
+          ),
+          findsNothing,
+        );
+
+        // Attempt invalid sum > remaining (2 + 2 = 4 > 3)
+        await tester.enterText(find.byKey(const Key('input_consumed_qty')), '2');
+        await tester.enterText(find.byKey(const Key('input_returned_qty')), '2');
+        await tester.tap(find.byKey(const Key('btn_submit_part_consumption')));
+        await tester.pumpAndSettle();
+
+        expect(partRepo.consumeCalls, 0);
+        expect(
+          find.text('Total recorded (4) exceeds remaining issued (3).'),
+          findsOneWidget,
+        );
+
+        // Attempt 0 + 0 = 0
+        await tester.enterText(find.byKey(const Key('input_consumed_qty')), '0');
+        await tester.enterText(find.byKey(const Key('input_returned_qty')), '0');
+        await tester.tap(find.byKey(const Key('btn_submit_part_consumption')));
+        await tester.pumpAndSettle();
+
+        expect(partRepo.consumeCalls, 0);
+        expect(
+          find.textContaining('at least 1 unit recorded'),
+          findsOneWidget,
+        );
+
+        // Valid input (2 + 1 = 3 <= 3)
+        await tester.enterText(find.byKey(const Key('input_consumed_qty')), '2');
+        await tester.enterText(find.byKey(const Key('input_returned_qty')), '1');
+        await tester.tap(find.byKey(const Key('btn_submit_part_consumption')));
+        await tester.pumpAndSettle();
+
+        expect(partRepo.consumeCalls, 1);
+        expect(partRepo.lastConsumeArgs?['partId'], 'part-1');
+        expect(partRepo.lastConsumeArgs?['consumedQty'], 2);
+        expect(partRepo.lastConsumeArgs?['returnedQty'], 1);
       },
     );
   });

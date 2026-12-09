@@ -28,12 +28,14 @@ class OperationWorkspaceScreen extends ConsumerStatefulWidget {
     this.operationsRepository,
     this.partOperationsRepository,
     this.mechanicIdOverride,
+    this.initialAssistanceRequests,
   });
 
   final String taskId;
   final ServiceOperationsRepository? operationsRepository;
   final PartOperationsRepository? partOperationsRepository;
   final String? mechanicIdOverride;
+  final List<TaskAssistanceRequestModel>? initialAssistanceRequests;
 
   @override
   ConsumerState<OperationWorkspaceScreen> createState() =>
@@ -52,6 +54,7 @@ class _OperationWorkspaceScreenState
   List<PartRequestModel> _partRequests = [];
   List<ServiceTaskPartConsumptionModel> _consumptions = [];
   List<AdditionalFindingModel> _additionalFindings = [];
+  List<TaskAssistanceRequestModel> _assistanceRequests = [];
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -113,6 +116,7 @@ class _OperationWorkspaceScreenState
             _partRequests = [];
             _consumptions = [];
             _additionalFindings = [];
+            _assistanceRequests = [];
             _isLoading = false;
           });
         }
@@ -133,6 +137,8 @@ class _OperationWorkspaceScreenState
       List<PartRequestModel> reqs = [];
       List<ServiceTaskPartConsumptionModel> cons = [];
       List<AdditionalFindingModel> findings = [];
+      List<TaskAssistanceRequestModel> assistance =
+          List.from(widget.initialAssistanceRequests ?? const []);
       if (client != null || widget.partOperationsRepository != null) {
         try {
           final allReqs = await _partOpsRepo.fetchRequests(
@@ -148,6 +154,11 @@ class _OperationWorkspaceScreenState
           taskId: match.id,
         );
       } catch (_) {}
+      try {
+        assistance = await _operationsRepo.fetchAssistanceRequests(
+          taskId: match.id,
+        );
+      } catch (_) {}
 
       if (mounted) {
         setState(() {
@@ -156,6 +167,7 @@ class _OperationWorkspaceScreenState
           _partRequests = reqs;
           _consumptions = cons;
           _additionalFindings = findings;
+          _assistanceRequests = assistance;
           _isLoading = false;
         });
       }
@@ -356,6 +368,7 @@ class _OperationWorkspaceScreenState
             ),
             const SizedBox(height: 12),
             TextFormField(
+              key: const Key('input_assistance_reason'),
               initialValue: assistReason,
               onChanged: (v) => assistReason = v,
               decoration: const InputDecoration(
@@ -372,6 +385,7 @@ class _OperationWorkspaceScreenState
             child: const Text('CANCEL'),
           ),
           ElevatedButton(
+            key: const Key('btn_submit_assistance_dialog'),
             style: ElevatedButton.styleFrom(
               backgroundColor: AppColors.accentRed,
               foregroundColor: Colors.white,
@@ -384,14 +398,16 @@ class _OperationWorkspaceScreenState
     );
 
     if (confirmed == true && _task != null) {
+      final taskId = _task!.id;
       final reason = assistReason.trim().isEmpty
           ? 'Two-person procedure assistance requested'
           : assistReason.trim();
       try {
         await _operationsRepo.requestAssistance(
-          taskId: _task!.id,
+          taskId: taskId,
           reason: reason,
         );
+        await _loadTask(overrideTaskId: taskId);
         if (mounted) {
           ScaffoldMessenger.of(context)
             ..clearSnackBars()
@@ -748,9 +764,9 @@ class _OperationWorkspaceScreenState
                       ],
                       // 1. Task Header Focal Card
                       _buildTaskHeaderCard(isDark, textColor),
-                      if (_task!.status == TaskStatus.completed) ...[
+                      if (_task!.isCompleted) ...[
                         const SizedBox(height: 12),
-                        _buildCompletionBanner(isDark),
+                        _buildCompletionBanner(isDark, textColor),
                       ],
                       const SizedBox(height: 16),
 
@@ -768,14 +784,19 @@ class _OperationWorkspaceScreenState
 
                       // 3. Parts & Materials Floor Management
                       _buildPartsSection(isDark, textColor),
+                      if (_assistanceRequests.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        _buildAssistanceStatusCard(isDark, textColor),
+                      ],
                       if (_additionalFindings.isNotEmpty) ...[
                         const SizedBox(height: 18),
                         _buildAdditionalFindingsSection(isDark, textColor),
                       ],
-                      const SizedBox(height: 18),
-
-                      // 4. Operational Action Controls
-                      _buildExecutionControls(isDark, textColor),
+                      if (!_task!.isCompleted) ...[
+                        const SizedBox(height: 18),
+                        // 4. Operational Action Controls
+                        _buildExecutionControls(isDark, textColor),
+                      ],
                     ],
                   ),
                 ),
@@ -784,29 +805,193 @@ class _OperationWorkspaceScreenState
     );
   }
 
-  Widget _buildCompletionBanner(bool isDark) {
+  String _formatTimestamp(DateTime? dt) {
+    if (dt == null) return '-';
+    final local = dt.toLocal();
+    final y = local.year.toString().padLeft(4, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    return '$y-$m-$d $hh:$mm';
+  }
+
+  Widget _buildCompletionBanner(bool isDark, Color textColor) {
     final bannerColor = isDark ? AppColors.successDark : AppColors.success;
+    final mutedColor = isDark
+        ? AppColors.textSecondaryDark
+        : AppColors.textSecondaryLight;
+    final task = _task!;
     return PitCard(
       key: const Key('banner_task_completed'),
       accentBorderLeft: bannerColor,
       color: bannerColor.withValues(alpha: 0.12),
       borderColor: bannerColor.withValues(alpha: 0.4),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.verified, color: bannerColor, size: 22),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'Operation Completed! All tasks completed are automatically submitted for Quality Control once remaining order tasks finish.',
-              style: AppTypography.bodyMedium(
-                color: isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary,
-                fontWeight: FontWeight.w600,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.verified, color: bannerColor, size: 22),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Operation Completed! All tasks completed are automatically submitted for Quality Control once remaining order tasks finish.',
+                      style: AppTypography.bodyMedium(
+                        color: textColor,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 4,
+                      children: [
+                        Text(
+                          'Started: ${_formatTimestamp(task.startedAt)}',
+                          style: AppTypography.telemetrySmall(color: mutedColor),
+                        ),
+                        Text(
+                          'Completed: ${_formatTimestamp(task.completedAt)}',
+                          style: AppTypography.telemetrySmall(color: mutedColor),
+                        ),
+                        if (task.actualDurationMinutes > 0)
+                          Text(
+                            'Duration: ${task.actualDurationMinutes} min',
+                            style: AppTypography.telemetrySmall(
+                              color: bannerColor,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            key: const Key('btn_back_to_queue'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: bannerColor,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
             ),
+            onPressed: () => context.go(RoutePaths.mechanic),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('BACK TO MY QUEUE'),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildAssistanceStatusCard(bool isDark, Color textColor) {
+    final mutedColor = isDark
+        ? AppColors.textSecondaryDark
+        : AppColors.textSecondaryLight;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'TASK ASSISTANCE STATUS (${_assistanceRequests.length})',
+          style: AppTypography.labelLarge(
+            color: textColor,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 8),
+        PitCard(
+          key: const Key('card_task_assistance_status'),
+          accentBorderLeft: AppColors.info,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (int i = 0; i < _assistanceRequests.length; i++) ...[
+                if (i > 0) const Divider(height: 18),
+                Builder(
+                  builder: (_) {
+                    final req = _assistanceRequests[i];
+                    final statusUpper = req.status.toUpperCase();
+                    final StatusBadgeType badgeType;
+                    if (req.isResolved) {
+                      badgeType = StatusBadgeType.success;
+                    } else if (req.isAccepted) {
+                      badgeType = StatusBadgeType.info;
+                    } else {
+                      badgeType = StatusBadgeType.warning;
+                    }
+
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            Text(
+                              req.reason,
+                              style: AppTypography.labelMedium(
+                                color: textColor,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            StatusBadge(
+                              label: statusUpper,
+                              type: badgeType,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 4,
+                          children: [
+                            if (req.helperName != null &&
+                                req.helperName!.trim().isNotEmpty)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.person_outline,
+                                    size: 14,
+                                    color: AppColors.info,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Helper: ${req.helperName}',
+                                    style: AppTypography.bodySmall(
+                                      color: textColor,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            Text(
+                              'Requested: ${_formatTimestamp(req.createdAt)}',
+                              style: AppTypography.telemetrySmall(
+                                color: mutedColor,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -1480,200 +1665,347 @@ class _OperationWorkspaceScreenState
     );
   }
 
-  Future<void> _openRecordConsumptionDialog() async {
-    if (_task == null) return;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+  List<Map<String, dynamic>> _computeRemainingIssuedParts() {
+    final task = _task;
+    if (task == null) return const [];
 
-    // Collect parts that can be consumed (fulfilled requests or catalog)
-    List<Map<String, dynamic>> eligibleParts = [];
+    final issuedByPart = <String, int>{};
+    final metaByPart = <String, Map<String, String>>{};
+
     for (final req in _partRequests) {
-      if (req.quantityFulfilled > 0) {
-        eligibleParts.add({
-          'id': req.partId,
-          'name': req.partName ?? req.partSku ?? 'Part',
+      if (req.taskId != task.id) continue;
+      if (req.status != 'fulfilled' && req.status != 'partially_fulfilled') {
+        continue;
+      }
+      if (req.quantityFulfilled <= 0) continue;
+
+      issuedByPart[req.partId] =
+          (issuedByPart[req.partId] ?? 0) + req.quantityFulfilled;
+      metaByPart.putIfAbsent(
+        req.partId,
+        () => {
+          'name': req.partName ?? req.partSku ?? 'Part ${req.partId}',
           'sku': req.partSku ?? '',
           'unit': req.partUnit ?? 'pcs',
-          'max': req.quantityFulfilled,
+        },
+      );
+    }
+
+    final recordedByPart = <String, int>{};
+    for (final c in _consumptions) {
+      if (c.taskId != task.id) continue;
+      recordedByPart[c.partId] =
+          (recordedByPart[c.partId] ?? 0) + c.quantityIssued;
+    }
+
+    final result = <Map<String, dynamic>>[];
+    for (final entry in issuedByPart.entries) {
+      final partId = entry.key;
+      final issued = entry.value;
+      final recorded = recordedByPart[partId] ?? 0;
+      final remaining = issued - recorded;
+      if (remaining > 0) {
+        final meta = metaByPart[partId]!;
+        result.add({
+          'id': partId,
+          'name': meta['name']!,
+          'sku': meta['sku']!,
+          'unit': meta['unit']!,
+          'issued': issued,
+          'recorded': recorded,
+          'remaining': remaining,
         });
       }
     }
+    return result;
+  }
 
-    if (eligibleParts.isEmpty) {
-      try {
-        final catalog = await _partOpsRepo.fetchCatalogForRequest();
-        for (final p in catalog) {
-          eligibleParts.add({
-            'id': p['id'] as String,
-            'name': p['name'] as String? ?? '',
-            'sku': p['sku'] as String? ?? '',
-            'unit': p['unit_of_measurement'] as String? ?? 'pcs',
-            'max': 100,
-          });
-        }
-      } catch (_) {}
-    }
+  Future<void> _openRecordConsumptionDialog() async {
+    if (_task == null) return;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final eligibleParts = _computeRemainingIssuedParts();
 
-    if (!mounted) return;
-
-    if (eligibleParts.isEmpty) {
-      showPitErrorDialog(
-        context,
-        title: 'NO PARTS ISSUED',
-        message:
-            'No parts have been fulfilled or issued for this operation yet.',
-        hint: 'Submit a part request and wait for admin fulfillment first.',
-      );
-      return;
-    }
-
-    String selectedPartId = eligibleParts.first['id'] as String;
-    String consumedText = '1';
+    String? selectedPartId =
+        eligibleParts.isNotEmpty ? eligibleParts.first['id'] as String : null;
+    String consumedText = eligibleParts.isNotEmpty ? '1' : '0';
     String returnedText = '0';
+    String? validationError;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (_, setDialogState) => AlertDialog(
-          backgroundColor: isDark
-              ? AppColors.surfaceDark
-              : AppColors.surfaceLight,
-          title: Text(
-            'RECORD CONSUMPTION & RETURN',
-            style: AppTypography.headlineSmall(
-              color: isDark
-                  ? AppColors.textPrimaryDark
-                  : AppColors.graphitePrimary,
-            ).copyWith(fontWeight: FontWeight.w700),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Select Part:',
-                  style: AppTypography.bodySmall(
-                    color: isDark
-                        ? AppColors.textSecondaryDark
-                        : AppColors.textSecondaryLight,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<String>(
-                  initialValue: selectedPartId,
-                  dropdownColor: isDark
-                      ? AppColors.surfaceDark
-                      : AppColors.surfaceLight,
-                  isExpanded: true,
-                  items: eligibleParts.map((p) {
-                    final sku = p['sku'] ?? '';
-                    final name = p['name'] ?? '';
-                    final unit = p['unit'] ?? 'pcs';
-                    return DropdownMenuItem<String>(
-                      value: p['id'] as String,
-                      child: Text(
-                        '[$sku] $name ($unit)',
-                        style: const TextStyle(fontSize: 13),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: (val) {
-                    if (val != null) {
-                      setDialogState(() => selectedPartId = val);
-                    }
-                  },
-                ),
-                const SizedBox(height: 16),
-                TextFormField(
-                  key: const Key('input_consumed_qty'),
-                  initialValue: consumedText,
-                  onChanged: (v) => consumedText = v,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Units Consumed / Installed',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  key: const Key('input_returned_qty'),
-                  initialValue: returnedText,
-                  onChanged: (v) => returnedText = v,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Units Unused / Returned to Stock',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ],
+        builder: (_, setDialogState) {
+          final selectedPart = eligibleParts.isEmpty
+              ? null
+              : eligibleParts.firstWhere(
+                  (p) => p['id'] == selectedPartId,
+                  orElse: () => eligibleParts.first,
+                );
+          final remaining = (selectedPart?['remaining'] as int?) ?? 0;
+          final unit = (selectedPart?['unit'] as String?) ?? 'pcs';
+
+          return AlertDialog(
+            backgroundColor: isDark
+                ? AppColors.surfaceDark
+                : AppColors.surfaceLight,
+            title: Text(
+              'RECORD CONSUMPTION & RETURN',
+              style: AppTypography.headlineSmall(
+                color: isDark
+                    ? AppColors.textPrimaryDark
+                    : AppColors.graphitePrimary,
+              ).copyWith(fontWeight: FontWeight.w700),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('CANCEL'),
-            ),
-            ElevatedButton(
-              key: const Key('btn_submit_part_consumption'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.success,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () async {
-                final consumed = int.tryParse(consumedText.trim()) ?? -1;
-                final returned = int.tryParse(returnedText.trim()) ?? -1;
-                if (consumed < 0 ||
-                    returned < 0 ||
-                    (consumed == 0 && returned == 0)) {
-                  showPitErrorDialog(
-                    ctx,
-                    title: 'INVALID QUANTITIES',
-                    message: 'Consumed and returned must be non-negative with at least 1 unit recorded.',
-                  );
-                  return;
-                }
-                Navigator.pop(ctx);
-                final taskId = _task!.id;
-                try {
-                  await _partOpsRepo.consumeAndReturnParts(
-                    taskId: taskId,
-                    partId: selectedPartId,
-                    consumedQty: consumed,
-                    returnedQty: returned,
-                  );
-                  if (!mounted) return;
-                  await _loadTask(overrideTaskId: taskId);
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context)
-                    ..clearSnackBars()
-                    ..showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Recorded $consumed consumed, $returned returned.',
+            content: SingleChildScrollView(
+              child: eligibleParts.isEmpty
+                  ? Container(
+                      key: const Key('notice_no_unrecorded_parts'),
+                      padding: AppSpacing.p12,
+                      decoration: BoxDecoration(
+                        color: AppColors.warning.withValues(alpha: 0.12),
+                        borderRadius: AppSpacing.roundedSmall,
+                        border: Border.all(
+                          color: AppColors.warning.withValues(alpha: 0.4),
                         ),
-                        backgroundColor: AppColors.success,
                       ),
-                    );
-                } catch (e) {
-                  if (!mounted) return;
-                  showPitErrorDialog(
-                    context,
-                    title: 'RECORD CONSUMPTION FAILED',
-                    message: e.toString().replaceAll('Exception: ', ''),
-                    hint: 'Ensure returned and consumed amounts do not exceed issued quantities.',
-                  );
-                }
-              },
-              child: const Text('CONFIRM USAGE'),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.info_outline,
+                            color: AppColors.warning,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'No unrecorded issued parts available for this task. Request and wait for Admin issuance first.',
+                              style: AppTypography.bodyMedium(
+                                color: isDark
+                                    ? AppColors.textPrimaryDark
+                                    : AppColors.graphitePrimary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Select Part:',
+                          style: AppTypography.bodySmall(
+                            color: isDark
+                                ? AppColors.textSecondaryDark
+                                : AppColors.textSecondaryLight,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        DropdownButtonFormField<String>(
+                          key: const Key('dropdown_consume_part'),
+                          initialValue: selectedPartId,
+                          dropdownColor: isDark
+                              ? AppColors.surfaceDark
+                              : AppColors.surfaceLight,
+                          isExpanded: true,
+                          items: eligibleParts.map((p) {
+                            final sku = p['sku'] ?? '';
+                            final name = p['name'] ?? '';
+                            final pUnit = p['unit'] ?? 'pcs';
+                            final pRemaining = p['remaining'] as int;
+                            return DropdownMenuItem<String>(
+                              value: p['id'] as String,
+                              child: Text(
+                                '[$sku] $name ($pRemaining $pUnit)',
+                                style: const TextStyle(fontSize: 13),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setDialogState(() {
+                                selectedPartId = val;
+                                validationError = null;
+                              });
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.info.withValues(alpha: 0.12),
+                            borderRadius: AppSpacing.roundedSmall,
+                            border: Border.all(
+                              color: AppColors.info.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Remaining issued: $remaining',
+                                key: const Key('text_remaining_issued'),
+                                style: AppTypography.telemetrySmall(
+                                  color: isDark
+                                      ? AppColors.infoDark
+                                      : AppColors.info,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                unit,
+                                style: AppTypography.bodySmall(
+                                  color: isDark
+                                      ? AppColors.textSecondaryDark
+                                      : AppColors.textSecondaryLight,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        TextFormField(
+                          key: const Key('input_consumed_qty'),
+                          initialValue: consumedText,
+                          onChanged: (v) {
+                            consumedText = v;
+                            if (validationError != null) {
+                              setDialogState(() => validationError = null);
+                            }
+                          },
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Units Consumed / Installed',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextFormField(
+                          key: const Key('input_returned_qty'),
+                          initialValue: returnedText,
+                          onChanged: (v) {
+                            returnedText = v;
+                            if (validationError != null) {
+                              setDialogState(() => validationError = null);
+                            }
+                          },
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Units Unused / Returned to Stock',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        if (validationError != null) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            key: const Key('text_consumption_validation_error'),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppColors.danger.withValues(alpha: 0.12),
+                              borderRadius: AppSpacing.roundedSmall,
+                              border: Border.all(
+                                color: AppColors.danger.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Text(
+                              validationError!,
+                              style: AppTypography.bodySmall(
+                                color: AppColors.danger,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
             ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('CANCEL'),
+              ),
+              ElevatedButton(
+                key: const Key('btn_submit_part_consumption'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.success,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: eligibleParts.isEmpty || selectedPartId == null
+                    ? null
+                    : () async {
+                        final consumed =
+                            int.tryParse(consumedText.trim()) ?? -1;
+                        final returned =
+                            int.tryParse(returnedText.trim()) ?? -1;
+                        if (consumed < 0 ||
+                            returned < 0 ||
+                            (consumed + returned) <= 0) {
+                          setDialogState(() {
+                            validationError =
+                                'Consumed and returned must be non-negative with at least 1 unit recorded.';
+                          });
+                          return;
+                        }
+                        if ((consumed + returned) > remaining) {
+                          setDialogState(() {
+                            validationError =
+                                'Total recorded (${consumed + returned}) exceeds remaining issued ($remaining).';
+                          });
+                          return;
+                        }
+                        final partId = selectedPartId!;
+                        Navigator.pop(ctx);
+                        final taskId = _task!.id;
+                        try {
+                          await _partOpsRepo.consumeAndReturnParts(
+                            taskId: taskId,
+                            partId: partId,
+                            consumedQty: consumed,
+                            returnedQty: returned,
+                          );
+                          if (!mounted) return;
+                          await _loadTask(overrideTaskId: taskId);
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context)
+                            ..clearSnackBars()
+                            ..showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Recorded $consumed consumed, $returned returned.',
+                                ),
+                                backgroundColor: AppColors.success,
+                              ),
+                            );
+                        } catch (e) {
+                          if (!mounted) return;
+                          showPitErrorDialog(
+                            context,
+                            title: 'RECORD CONSUMPTION FAILED',
+                            message: e.toString().replaceAll('Exception: ', ''),
+                            hint:
+                                'Ensure returned and consumed amounts do not exceed issued quantities.',
+                          );
+                        }
+                      },
+                child: const Text('CONFIRM USAGE'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _buildPartsSection(bool isDark, Color textColor) {
+    final isCompleted = _task?.isCompleted ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1688,44 +2020,45 @@ class _OperationWorkspaceScreenState
               style: AppTypography.labelLarge(color: textColor)
                   .copyWith(fontWeight: FontWeight.w700),
             ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  key: const Key('btn_request_part'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 44),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
+            if (!isCompleted)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('btn_request_part'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
                     ),
-                  ),
-                  icon: const Icon(Icons.add_shopping_cart, size: 14),
-                  label: const Text(
-                    'REQUEST PART',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  onPressed: _openRequestPartDialog,
-                ),
-                OutlinedButton.icon(
-                  key: const Key('btn_open_part_consumption_dialog'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 44),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
+                    icon: const Icon(Icons.add_shopping_cart, size: 14),
+                    label: const Text(
+                      'REQUEST PART',
+                      style: TextStyle(fontSize: 12),
                     ),
+                    onPressed: _openRequestPartDialog,
                   ),
-                  icon: const Icon(Icons.check_box_outlined, size: 14),
-                  label: const Text(
-                    'RECORD USAGE',
-                    style: TextStyle(fontSize: 12),
+                  OutlinedButton.icon(
+                    key: const Key('btn_open_part_consumption_dialog'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    icon: const Icon(Icons.check_box_outlined, size: 14),
+                    label: const Text(
+                      'RECORD USAGE',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onPressed: _openRecordConsumptionDialog,
                   ),
-                  onPressed: _openRecordConsumptionDialog,
-                ),
-              ],
-            ),
+                ],
+              ),
           ],
         ),
         const SizedBox(height: 8),

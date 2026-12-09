@@ -51,3 +51,29 @@ Completed Milestone M8 Mechanic Flow & Disappearing Checklist Fixes against live
 - `flutter test test/widget/mechanic test/unit/mechanic`: 16/16 passing.
 - `flutter test test/widget/mechanic test/unit/mechanic test/unit/service_operations test/unit/inspections test/widget/admin/admin_inspection_review_test.dart`: 36/36 passing.
 - Verified zero em/en dashes and zero 375px layout overflows in mechanic widget suites.
+
+---
+
+# Milestone M9 Handoff - Worktree 3 (`feature/m9-mechanic-customer-guards`)
+
+## 1. Assigned Task
+Implement M9 Mechanic lifecycle guards, claim-before-edit inspection workflow, task completion locks, live assistance status, and strict part usage bounds (`operation_workspace_screen.dart`, `inspection_workspace_screen.dart`, `mechanic_home_screen.dart`, and matching widget tests).
+
+## 2. Implemented Guards & UI
+- **`lib/features/mechanic/presentation/operation_workspace_screen.dart`**:
+  - Completed task guard (`activeTask.isCompleted`): renders `Key('banner_task_completed')` with start/completion timestamps, duration, and `"BACK TO MY QUEUE"` (`Key('btn_back_to_queue')` -> `RoutePaths.mechanic`), locks all checklist checkboxes, and hides all 8 operation action buttons (`Start`, `Pause`, `Resume`, `Complete Work`, `Request Part`, `Record Usage`, `Report Finding`, `Request Assistance`).
+  - Live Task Assistance status: fetches `_assistanceRequests` via `ServiceOperationsRepository.fetchAssistanceRequests(taskId: ...)` (with safe test override/fallback), renders `Key('card_task_assistance_status')` showing reason, `PENDING` / `ACCEPTED` / `RESOLVED` badge, and assigned helper mechanic name when present, and refreshes on dispatch.
+  - Strict Record Part Usage (`_openRecordConsumptionDialog`): removed `fetchCatalogForRequest()` fallback; computes per-part `remaining = issued - recorded` from fulfilled/partially fulfilled `part_requests` minus `service_task_part_consumptions.quantity_issued` for the active task, shows only parts with `remaining > 0`, displays `"Remaining issued: $remaining"`, validates `(consumed + returned) > 0 && (consumed + returned) <= remaining`, and renders `"No unrecorded issued parts available for this task. Request and wait for Admin issuance first."` (`Key('notice_no_unrecorded_parts')`) with confirm disabled when none remain.
+- **`lib/features/mechanic/presentation/inspection_workspace_screen.dart`**:
+  - Removed direct `from('inspections').update(...)` auto-claim; wired explicit `"CLAIM & START INSPECTION"` (`Key('btn_claim_inspection')`) to `InspectionRepository.claimInspection(inspection.id)` (with optional `onClaimInspection` test callback).
+  - Unassigned inspections (`mechanicId == null`) lock diagnostic findings, summary, and submit until claimed.
+  - Inspections assigned to another mechanic (for non-admin users) render read-only lock banner (`Key('banner_inspection_locked_other')`), lock inputs, and hide submit.
+  - Completed/reviewed inspections render `Key('banner_inspection_submitted')` with `"BACK TO MY QUEUE"` (`Key('btn_inspection_back_to_queue')` -> `RoutePaths.mechanic`), lock checklist inputs, and hide `"FINISH & SUBMIT INSPECTION"` and baseline buttons.
+- **`lib/features/mechanic/presentation/mechanic_home_screen.dart`**:
+  - Separated Active Inspections vs collapsible Completed Inspections (`Key('section_completed_inspections')`) and Active Operations (`Key('section_active_operations')`) vs collapsible Completed Operations (`Key('section_completed_operations')`).
+  - Added explicit `UNASSIGNED (CLAIM)` vs `ASSIGNED TO YOU` ownership badges on inspection queue cards.
+
+## 3. Verification
+- `flutter analyze --no-pub --no-fatal-infos lib/features/mechanic/ lib/features/customers/presentation/customer_estimate_approval_screen.dart lib/features/customer_tracking/presentation/customer_tracking_screen.dart lib/features/bookings/presentation/screens/ test/widget/mechanic/ test/widget/customers/customer_estimate_approval_test.dart`: PASSED (0 errors, 0 warnings, 0 non-material infos).
+- `flutter test --no-pub -r compact test/widget/mechanic/operation_workspace_test.dart test/widget/mechanic/inspection_workspace_test.dart test/widget/mechanic/mechanic_home_test.dart test/widget/customers/customer_estimate_approval_test.dart`: PASSED (29/29 tests passing).
+- `flutter test --no-pub -r compact test/widget/mechanic/ test/widget/customers/customer_estimate_approval_test.dart test/widget/customer_tracking/customer_tracking_screen_test.dart test/widget/bookings/`: PASSED (42/42 tests passing).

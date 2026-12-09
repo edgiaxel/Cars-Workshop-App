@@ -419,8 +419,22 @@ class _CustomerAppointmentsScreenState
   }
 
   Widget _buildBookingCard(BookingModel booking, bool isDark, Color textColor) {
-    final canCancel =
-        booking.status == BookingStatus.pending || booking.status == BookingStatus.confirmed;
+    final canCancel = booking.status == BookingStatus.pending ||
+        booking.status == BookingStatus.confirmed ||
+        booking.status == BookingStatus.rescheduled;
+    final isCheckedIn = booking.status == BookingStatus.checked_in;
+
+    String? helperLabel;
+    Color helperColor = isDark
+        ? AppColors.textSecondaryDark
+        : AppColors.textSecondaryLight;
+    if (booking.status == BookingStatus.pending) {
+      helperLabel = 'Awaiting workshop verification';
+      helperColor = isDark ? AppColors.warningDark : AppColors.warning;
+    } else if (booking.status == BookingStatus.confirmed) {
+      helperLabel = 'Verified - Bring vehicle at scheduled time';
+      helperColor = isDark ? AppColors.successDark : AppColors.success;
+    }
 
     return PitCard(
       accentBorderLeft: _statusAccent(booking.status),
@@ -447,6 +461,17 @@ class _CustomerAppointmentsScreenState
               _statusBadge(booking.status),
             ],
           ),
+          if (helperLabel != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              helperLabel,
+              key: Key('booking-helper-label-${booking.id}'),
+              style: AppTypography.bodySmall(
+                color: helperColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 16,
@@ -548,23 +573,39 @@ class _CustomerAppointmentsScreenState
               ),
             ),
           ],
-          if (canCancel) ...[
+          if (canCancel || isCheckedIn) ...[
             const SizedBox(height: 12),
             const Divider(height: 1),
             const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                OutlinedButton.icon(
-                  key: Key('cancel-booking-btn-${booking.id}'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.danger,
-                    side: const BorderSide(color: AppColors.danger),
+                if (isCheckedIn)
+                  ElevatedButton.icon(
+                    key: Key('view-tracker-btn-${booking.id}'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.info,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 44),
+                    ),
+                    onPressed: () => context.go(RoutePaths.customerTracking),
+                    icon: const Icon(Icons.timeline, size: 16),
+                    label: const Text('VIEW REPAIR TRACKER'),
                   ),
-                  onPressed: () => _cancelBooking(booking),
-                  icon: const Icon(Icons.cancel_outlined, size: 16),
-                  label: const Text('CANCEL APPOINTMENT'),
-                ),
+                if (canCancel)
+                  OutlinedButton.icon(
+                    key: Key('cancel-booking-btn-${booking.id}'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.danger,
+                      side: const BorderSide(color: AppColors.danger),
+                      minimumSize: const Size(0, 44),
+                    ),
+                    onPressed: () => _cancelBooking(booking),
+                    icon: const Icon(Icons.cancel_outlined, size: 16),
+                    label: const Text('CANCEL APPOINTMENT'),
+                  ),
               ],
             ),
           ],

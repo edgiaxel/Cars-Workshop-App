@@ -3,11 +3,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pitmate/app/theme/app_theme.dart';
 import 'package:pitmate/core/utils/result.dart';
+import 'package:pitmate/features/auth/domain/user_profile.dart';
+import 'package:pitmate/features/auth/domain/user_role.dart';
+import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
+import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/inspections/data/models/inspection_finding_model.dart';
 import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
 import 'package:pitmate/features/mechanic/presentation/inspection_workspace_screen.dart';
+
+class FakeAuthNotifier extends AuthNotifier {
+  FakeAuthNotifier(this._state);
+  final AuthState _state;
+
+  @override
+  AuthState build() => _state;
+}
 
 class FakeInspectionRepository implements IInspectionRepository {
   FakeInspectionRepository({
@@ -32,6 +44,29 @@ class FakeInspectionRepository implements IInspectionRepository {
   String? lastSubmittedInspectionId;
   String? lastSubmittedSummary;
   bool submitCalled = false;
+  int claimCalls = 0;
+  String? lastClaimedInspectionId;
+
+  Future<Result<InspectionModel>> claimInspection(String inspectionId) async {
+    claimCalls++;
+    lastClaimedInspectionId = inspectionId;
+    final base = inspectionsById[inspectionId] ??
+        initialInspection ??
+        InspectionModel(
+          id: inspectionId,
+          serviceOrderId: 'SO-2026-0143',
+          status: InspectionStatus.assigned,
+          createdAt: DateTime.now(),
+          updatedAt: DateTime.now(),
+        );
+    final claimed = base.copyWith(
+      mechanicId: 'mech-1',
+      status: InspectionStatus.inProgress,
+      startedAt: DateTime.now(),
+    );
+    inspectionsById[inspectionId] = claimed;
+    return Result.success(claimed);
+  }
 
   @override
   Future<Result<InspectionModel?>> fetchInspectionByOrderId(String orderId) async {
@@ -102,6 +137,7 @@ class FakeInspectionRepository implements IInspectionRepository {
         InspectionModel(
           id: 'insp-session-123',
           serviceOrderId: serviceOrderId,
+          mechanicId: mechanicId ?? 'mech-1',
           status: InspectionStatus.inProgress,
           createdAt: DateTime.now(),
           updatedAt: DateTime.now(),
@@ -145,14 +181,22 @@ void main() {
     FakeInspectionRepository repo, {
     String? serviceOrderId = 'SO-2026-0143',
     String? inspectionId,
+    String? mechanicIdOverride = 'mech-1',
+    AuthState? authState,
   }) {
     return ProviderScope(
+      overrides: [
+        if (authState != null)
+          authNotifierProvider.overrideWith(() => FakeAuthNotifier(authState)),
+      ],
       child: MaterialApp(
         theme: AppTheme.lightTheme,
         home: InspectionWorkspaceScreen(
           serviceOrderId: serviceOrderId,
           inspectionId: inspectionId,
           repository: repo,
+          mechanicIdOverride: mechanicIdOverride,
+          onClaimInspection: repo.claimInspection,
         ),
       ),
     );
@@ -413,5 +457,186 @@ void main() {
       expect(find.byKey(const Key('card_inspection_completed')), findsOneWidget);
       expect(find.text('Initial brake inspection completed'), findsOneWidget);
     });
+  });
+
+  group('InspectionWorkspaceScreen M9 Lifecycle Guards', () {
+    testWidgets(
+      'unassigned inspection locks checklist and submit until CLAIM & START INSPECTION is clicked',
+      (tester) async {
+        final unassignedInsp = InspectionModel(
+          id: 'insp-unassigned-1',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: null,
+          status: InspectionStatus.assigned,
+          createdAt: DateTime(2026, 12, 1, 9, 0),
+          updatedAt: DateTime(2026, 12, 1, 9, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: unassignedInsp,
+          inspectionsById: {'insp-unassigned-1': unassignedInsp},
+        );
+
+        await tester.pumpWidget(
+          buildScreen(repo, inspectionId: 'insp-unassigned-1'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('banner_claim_inspection')), findsOneWidget);
+        final claimBtn = find.byKey(const Key('btn_claim_inspection'));
+        expect(claimBtn, findsOneWidget);
+        expect(find.text('CLAIM & START INSPECTION'), findsOneWidget);
+        expect(tester.getSize(claimBtn).height, greaterThanOrEqualTo(44));
+
+        // Checklist controls and submit button are locked before claim
+        final submitBtn = tester.widget<ElevatedButton>(
+          find.byKey(const Key('btn_submit_inspection')),
+        );
+        expect(submitBtn.onPressed, isNull);
+        final markAllBtn = tester.widget<OutlinedButton>(
+          find.byKey(const Key('btn_mark_all_good')),
+        );
+        expect(markAllBtn.onPressed, isNull);
+        final notesField = tester.widget<TextFormField>(
+          find.byKey(const Key('notes-input-Engine Oil')),
+        );
+        expect(notesField.enabled, isFalse);
+
+        // Tapping condition button before claim has no effect
+        await tester.ensureVisible(
+          find.byKey(const Key('condition-Engine Oil-Critical')),
+        );
+        await tester.tap(find.byKey(const Key('condition-Engine Oil-Critical')));
+        await tester.pumpAndSettle();
+        expect(find.text('0/17 CHECKED'), findsWidgets);
+        expect(find.text('1/17 CHECKED'), findsNothing);
+
+        // Claim the inspection
+        await tester.ensureVisible(claimBtn);
+        await tester.tap(claimBtn);
+        await tester.pumpAndSettle();
+
+        expect(repo.claimCalls, 1);
+        expect(repo.lastClaimedInspectionId, 'insp-unassigned-1');
+        expect(find.byKey(const Key('banner_claim_inspection')), findsNothing);
+        expect(
+          find.text('Inspection claimed. Diagnostic checklist unlocked.'),
+          findsOneWidget,
+        );
+
+        // Now checklist and submit are unlocked
+        final markAllAfter = find.byKey(const Key('btn_mark_all_good'));
+        await tester.ensureVisible(markAllAfter);
+        await tester.tap(markAllAfter);
+        await tester.pumpAndSettle();
+        expect(find.text('17/17 CHECKED'), findsWidgets);
+
+        final submitAfter = tester.widget<ElevatedButton>(
+          find.byKey(const Key('btn_submit_inspection')),
+        );
+        expect(submitAfter.onPressed, isNotNull);
+      },
+    );
+
+    testWidgets(
+      'inspection assigned to a different mechanic renders read-only lock banner for non-admin mechanic',
+      (tester) async {
+        final otherInsp = InspectionModel(
+          id: 'insp-other-1',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: 'mech-other',
+          status: InspectionStatus.inProgress,
+          createdAt: DateTime(2026, 12, 1, 9, 0),
+          updatedAt: DateTime(2026, 12, 1, 9, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: otherInsp,
+          inspectionsById: {'insp-other-1': otherInsp},
+        );
+
+        await tester.pumpWidget(
+          buildScreen(
+            repo,
+            inspectionId: 'insp-other-1',
+            mechanicIdOverride: 'mech-1',
+            authState: const AuthAuthenticated(
+              UserProfile(
+                id: 'mech-1',
+                role: UserRole.mechanic,
+                fullName: 'Mechanic One',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('banner_inspection_locked_other')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('READ-ONLY: ASSIGNED TO ANOTHER MECHANIC'),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('btn_submit_inspection')), findsNothing);
+        final notesField = tester.widget<TextFormField>(
+          find.byKey(const Key('notes-input-Engine Oil')),
+        );
+        expect(notesField.enabled, isFalse);
+      },
+    );
+
+    testWidgets(
+      'completed or reviewed inspection renders banner_inspection_submitted with BACK TO MY QUEUE, locks findings, and hides SUBMIT INSPECTION',
+      (tester) async {
+        final reviewedInsp = InspectionModel(
+          id: 'insp-reviewed-1',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: 'mech-1',
+          status: InspectionStatus.reviewed,
+          summary: 'Reviewed by advisor and locked.',
+          createdAt: DateTime(2026, 12, 1, 9, 0),
+          updatedAt: DateTime(2026, 12, 1, 10, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: reviewedInsp,
+          inspectionsById: {'insp-reviewed-1': reviewedInsp},
+          initialFindings: [
+            InspectionFinding(
+              id: 'find-1',
+              inspectionId: 'insp-reviewed-1',
+              category: 'Powertrain',
+              itemName: 'Engine Oil',
+              condition: FindingCondition.good,
+              severity: SeverityLevel.low,
+              notes: 'Clean oil level OK',
+              createdAt: DateTime(2026, 12, 1, 9, 30),
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          buildScreen(repo, inspectionId: 'insp-reviewed-1'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('banner_inspection_submitted')),
+          findsOneWidget,
+        );
+        final backBtn = find.byKey(const Key('btn_inspection_back_to_queue'));
+        expect(backBtn, findsOneWidget);
+        expect(find.text('BACK TO MY QUEUE'), findsOneWidget);
+        expect(tester.getSize(backBtn).height, greaterThanOrEqualTo(44));
+
+        expect(find.byKey(const Key('btn_submit_inspection')), findsNothing);
+        expect(find.byKey(const Key('btn_mark_all_good')), findsNothing);
+        expect(find.byKey(const Key('mark-all-good-Powertrain')), findsNothing);
+
+        final notesField = tester.widget<TextFormField>(
+          find.byKey(const Key('notes-input-Engine Oil')),
+        );
+        expect(notesField.enabled, isFalse);
+      },
+    );
   });
 }
