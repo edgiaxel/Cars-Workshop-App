@@ -87,6 +87,26 @@ class FakeQcRepository implements IQcRepository {
     }
     return const Result.success(true);
   }
+
+  @override
+  Future<Result<QcChecklistItemModel>> addChecklistItem({
+    required String qcInspectionId,
+    required String category,
+    required String itemName,
+  }) async {
+    final newItem = QcChecklistItemModel(
+      id: 'qc-custom-${DateTime.now().millisecondsSinceEpoch}',
+      qcInspectionId: qcInspectionId,
+      category: category,
+      itemName: itemName,
+    );
+    if (inspection != null) {
+      inspection = inspection!.copyWith(
+        items: [...inspection!.items, newItem],
+      );
+    }
+    return Result.success(newItem);
+  }
 }
 
 void main() {

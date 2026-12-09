@@ -19,6 +19,9 @@ class ServiceOrderRepository {
     String? initialNotes,
     String assignedBay = 'Bay 01',
     String? mechanicId,
+    String? serviceTemplateId,
+    String workflowMode = 'scoped',
+    List<Map<String, dynamic>>? customChecklist,
   }) async {
     final response = await _supabase.rpc(
       'create_service_order_intake',
@@ -33,6 +36,9 @@ class ServiceOrderRepository {
         'p_initial_notes': initialNotes,
         'p_assigned_bay': assignedBay,
         if (mechanicId != null && mechanicId.isNotEmpty) 'p_mechanic_id': mechanicId,
+        if (serviceTemplateId != null && serviceTemplateId.isNotEmpty) 'p_service_template_id': serviceTemplateId,
+        'p_workflow_mode': workflowMode,
+        if (customChecklist != null && customChecklist.isNotEmpty) 'p_custom_checklist': customChecklist,
       },
     );
 
@@ -42,7 +48,7 @@ class ServiceOrderRepository {
   Future<List<ServiceOrderModel>> fetchActiveOrders() async {
     final response = await _supabase
         .from('service_orders')
-        .select('*, customers(full_name, phone_number), vehicles(license_plate, make, model)')
+        .select('*, customers(full_name, phone_number), vehicles(license_plate, make, model), service_templates(name)')
         .not('status', 'in', '("completed","closed","cancelled")')
         .order('created_at', ascending: false);
 
@@ -54,7 +60,7 @@ class ServiceOrderRepository {
   Future<ServiceOrderModel?> fetchOrderById(String orderId) async {
     final response = await _supabase
         .from('service_orders')
-        .select('*, customers(full_name, phone_number), vehicles(license_plate, make, model)')
+        .select('*, customers(full_name, phone_number), vehicles(license_plate, make, model), service_templates(name)')
         .eq('id', orderId)
         .maybeSingle();
 

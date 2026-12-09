@@ -12,6 +12,7 @@ import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
 import 'package:pitmate/features/mechanic/presentation/inspection_workspace_screen.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class FakeAuthNotifier extends AuthNotifier {
   FakeAuthNotifier(this._state);
@@ -173,6 +174,31 @@ class FakeInspectionRepository implements IInspectionRepository {
   @override
   Future<Result<List<Map<String, dynamic>>>> fetchInspectionsList() async {
     return Result.success(inspectionsList);
+  }
+
+  @override
+  Future<Result<InspectionModel>> updateChecklistSchema({
+    required String inspectionId,
+    required List<InspectionCheckItem> checklistSchema,
+    String? templateId,
+    String? templateName,
+  }) async {
+    final base = inspectionsById[inspectionId] ??
+        initialInspection ??
+        InspectionModel(
+          id: inspectionId,
+          serviceOrderId: 'SO-2026-0143',
+          status: InspectionStatus.inProgress,
+          createdAt: DateTime.now(),
+          updatedAt: DateTime.now(),
+        );
+    final updated = base.copyWith(
+      checklistSchema: checklistSchema,
+      templateId: templateId,
+      templateName: templateName,
+    );
+    inspectionsById[inspectionId] = updated;
+    return Result.success(updated);
   }
 }
 

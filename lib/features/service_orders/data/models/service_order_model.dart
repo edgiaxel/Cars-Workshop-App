@@ -19,6 +19,9 @@ class ServiceOrderModel {
     this.vehiclePlate,
     this.vehicleMake,
     this.vehicleModel,
+    this.serviceTemplateId,
+    this.serviceTemplateName,
+    this.workflowMode = 'scoped',
   });
 
   final String id;
@@ -42,6 +45,9 @@ class ServiceOrderModel {
   final String? vehiclePlate;
   final String? vehicleMake;
   final String? vehicleModel;
+  final String? serviceTemplateId;
+  final String? serviceTemplateName;
+  final String workflowMode;
 
   String get vehicleDescription {
     if (vehiclePlate != null && vehicleMake != null) {
@@ -56,6 +62,7 @@ class ServiceOrderModel {
   factory ServiceOrderModel.fromJson(Map<String, dynamic> json) {
     final vehicleData = json['vehicles'] as Map<String, dynamic>?;
     final customerData = json['customers'] as Map<String, dynamic>?;
+    final templateData = json['service_templates'] as Map<String, dynamic>?;
 
     final createdAtRaw = json['created_at'];
     final DateTime parsedCreated;
@@ -97,6 +104,10 @@ class ServiceOrderModel {
       vehiclePlate: (vehicleData?['license_plate'] as String?) ?? (json['license_plate'] as String?),
       vehicleMake: (vehicleData?['make'] as String?) ?? (json['make'] as String?),
       vehicleModel: (vehicleData?['model'] as String?) ?? (json['model'] as String?),
+      serviceTemplateId: json['service_template_id'] as String?,
+      serviceTemplateName:
+          (templateData?['name'] as String?) ?? (json['service_template_name'] as String?),
+      workflowMode: json['workflow_mode'] as String? ?? 'scoped',
     );
   }
 
@@ -114,6 +125,8 @@ class ServiceOrderModel {
       'initial_notes': initialNotes,
       'status': status,
       'assigned_bay': assignedBay,
+      'service_template_id': serviceTemplateId,
+      'workflow_mode': workflowMode,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -139,6 +152,9 @@ class ServiceOrderModel {
     String? vehiclePlate,
     String? vehicleMake,
     String? vehicleModel,
+    String? serviceTemplateId,
+    String? serviceTemplateName,
+    String? workflowMode,
   }) {
     return ServiceOrderModel(
       id: id ?? this.id,
@@ -160,6 +176,9 @@ class ServiceOrderModel {
       vehiclePlate: vehiclePlate ?? this.vehiclePlate,
       vehicleMake: vehicleMake ?? this.vehicleMake,
       vehicleModel: vehicleModel ?? this.vehicleModel,
+      serviceTemplateId: serviceTemplateId ?? this.serviceTemplateId,
+      serviceTemplateName: serviceTemplateName ?? this.serviceTemplateName,
+      workflowMode: workflowMode ?? this.workflowMode,
     );
   }
 

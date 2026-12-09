@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'app/router/app_router.dart';
 import 'app/theme/app_theme.dart';
 import 'config/app_config.dart';
+import 'features/notifications/presentation/widgets/realtime_notification_overlay.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -42,6 +43,9 @@ class PitMateApp extends StatelessWidget {
         darkTheme: AppTheme.darkTheme,
         themeMode: ThemeMode.system,
         routerConfig: appRouter,
+        builder: (context, child) => RealtimeNotificationOverlay(
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
     );
   }

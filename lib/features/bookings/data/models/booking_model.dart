@@ -79,6 +79,8 @@ class BookingModel {
     this.customerName,
     this.customerPhone,
     this.customerEmail,
+    this.serviceTemplateId,
+    this.serviceTemplateName,
   });
 
   final String id;
@@ -100,6 +102,8 @@ class BookingModel {
   final String? customerName;
   final String? customerPhone;
   final String? customerEmail;
+  final String? serviceTemplateId;
+  final String? serviceTemplateName;
 
   String get vehicleDescription {
     if (vehiclePlate != null && vehicleMake != null) {
@@ -114,6 +118,7 @@ class BookingModel {
   factory BookingModel.fromJson(Map<String, dynamic> json) {
     final vehicleData = json['vehicles'] as Map<String, dynamic>?;
     final customerData = json['customers'] as Map<String, dynamic>?;
+    final templateData = json['service_templates'] as Map<String, dynamic>?;
 
     final bookingDateRaw = json['booking_date'];
     final DateTime parsedDate;
@@ -163,6 +168,9 @@ class BookingModel {
       customerName: (customerData?['full_name'] as String?) ?? (json['full_name'] as String?),
       customerPhone: (customerData?['phone_number'] as String?) ?? (json['phone_number'] as String?),
       customerEmail: (customerData?['email'] as String?) ?? (json['email'] as String?),
+      serviceTemplateId: json['service_template_id'] as String?,
+      serviceTemplateName:
+          (templateData?['name'] as String?) ?? (json['service_template_name'] as String?),
     );
   }
 
@@ -178,6 +186,7 @@ class BookingModel {
       'customer_notes': customerNotes,
       'admin_notes': adminNotes,
       'status': status.toDbString(),
+      'service_template_id': serviceTemplateId,
       'created_at': createdAt.toIso8601String(),
       'updated_at': updatedAt.toIso8601String(),
     };
@@ -201,6 +210,8 @@ class BookingModel {
     String? customerName,
     String? customerPhone,
     String? customerEmail,
+    String? serviceTemplateId,
+    String? serviceTemplateName,
   }) {
     return BookingModel(
       id: id ?? this.id,
@@ -220,6 +231,8 @@ class BookingModel {
       customerName: customerName ?? this.customerName,
       customerPhone: customerPhone ?? this.customerPhone,
       customerEmail: customerEmail ?? this.customerEmail,
+      serviceTemplateId: serviceTemplateId ?? this.serviceTemplateId,
+      serviceTemplateName: serviceTemplateName ?? this.serviceTemplateName,
     );
   }
 

@@ -14,6 +14,7 @@ class RoleNavItem {
     this.selectedIcon,
     this.path,
     this.badge,
+    this.section,
   });
 
   final String label;
@@ -21,6 +22,7 @@ class RoleNavItem {
   final IconData? selectedIcon;
   final String? path;
   final String? badge;
+  final String? section;
 }
 
 /// Adaptive layout scaffold for PitMate roles.
@@ -131,8 +133,10 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                     itemBuilder: (context, index) {
                       final item = navItems[index];
                       final isSelected = index == currentIndex;
+                      final showSection = item.section != null &&
+                          (index == 0 || navItems[index - 1].section != item.section);
 
-                      return Padding(
+                      final navTile = Padding(
                         padding: const EdgeInsets.only(bottom: 4),
                         child: Material(
                           color: isSelected
@@ -199,6 +203,24 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                             ),
                           ),
                         ),
+                      );
+
+                      if (!showSection) return navTile;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(12, index == 0 ? 4 : 14, 12, 6),
+                            child: Text(
+                              item.section!,
+                              style: AppTypography.telemetrySmall(
+                                color: isDark ? const Color(0xFF9AA2AC) : const Color(0xFF535961),
+                                fontWeight: FontWeight.w700,
+                              ).copyWith(fontSize: 10, letterSpacing: 1.0),
+                            ),
+                          ),
+                          navTile,
+                        ],
                       );
                     },
                   ),
@@ -571,8 +593,10 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                 itemBuilder: (context, index) {
                   final item = navItems[index];
                   final isSelected = index == currentIndex;
+                  final showSection = item.section != null &&
+                      (index == 0 || navItems[index - 1].section != item.section);
 
-                  return Padding(
+                  final navTile = Padding(
                     padding: const EdgeInsets.only(bottom: 4),
                     child: Material(
                       color: isSelected
@@ -640,6 +664,24 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                         ),
                       ),
                     ),
+                  );
+
+                  if (!showSection) return navTile;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(12, index == 0 ? 4 : 14, 12, 6),
+                        child: Text(
+                          item.section!,
+                          style: AppTypography.telemetrySmall(
+                            color: isDark ? const Color(0xFF9AA2AC) : const Color(0xFF535961),
+                            fontWeight: FontWeight.w700,
+                          ).copyWith(fontSize: 10, letterSpacing: 1.0),
+                        ),
+                      ),
+                      navTile,
+                    ],
                   );
                 },
               ),

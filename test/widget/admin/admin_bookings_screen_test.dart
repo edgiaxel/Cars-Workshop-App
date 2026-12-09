@@ -74,6 +74,8 @@ class _FakeIntakeServiceOrderRepository extends ServiceOrderRepository {
   String? capturedBookingId;
   String? capturedMechanicId;
   int? capturedOdometer;
+  String? capturedServiceTemplateId;
+  String? capturedWorkflowMode;
 
   @override
   Future<ServiceOrderModel> createIntake({
@@ -87,12 +89,17 @@ class _FakeIntakeServiceOrderRepository extends ServiceOrderRepository {
     String? initialNotes,
     String assignedBay = 'Bay 01',
     String? mechanicId,
+    String? serviceTemplateId,
+    String workflowMode = 'scoped',
+    List<Map<String, dynamic>>? customChecklist,
   }) async {
     capturedCustomerId = customerId;
     capturedVehicleId = vehicleId;
     capturedBookingId = bookingId;
     capturedMechanicId = mechanicId;
     capturedOdometer = odometer;
+    capturedServiceTemplateId = serviceTemplateId;
+    capturedWorkflowMode = workflowMode;
 
     return ServiceOrderModel(
       id: 'so-intake-1',
@@ -107,6 +114,8 @@ class _FakeIntakeServiceOrderRepository extends ServiceOrderRepository {
       initialNotes: initialNotes,
       status: 'inspection_pending',
       assignedBay: assignedBay,
+      serviceTemplateId: serviceTemplateId,
+      workflowMode: workflowMode,
       createdAt: DateTime(2026, 12, 1),
       updatedAt: DateTime(2026, 12, 1),
     );

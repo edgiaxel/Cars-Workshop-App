@@ -1,3 +1,5 @@
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
+
 /// Status of an inspection in the PitMate lifecycle.
 enum InspectionStatus {
   assigned,
@@ -46,6 +48,9 @@ class InspectionModel {
     this.mechanicId,
     required this.status,
     this.summary,
+    this.templateId,
+    this.templateName,
+    this.checklistSchema,
     this.startedAt,
     this.completedAt,
     this.reviewedBy,
@@ -59,6 +64,9 @@ class InspectionModel {
   final String? mechanicId;
   final InspectionStatus status;
   final String? summary;
+  final String? templateId;
+  final String? templateName;
+  final List<InspectionCheckItem>? checklistSchema;
   final DateTime? startedAt;
   final DateTime? completedAt;
   final String? reviewedBy;
@@ -68,12 +76,28 @@ class InspectionModel {
 
   /// Creates an [InspectionModel] from JSON map.
   factory InspectionModel.fromJson(Map<String, dynamic> json) {
+    final rawSchema = json['checklist_schema'];
+    List<InspectionCheckItem>? parsedSchema;
+    if (rawSchema is List) {
+      final list = rawSchema
+          .whereType<Map>()
+          .map((e) => InspectionCheckItem.fromJson(Map<String, dynamic>.from(e)))
+          .where((item) => item.itemName.isNotEmpty)
+          .toList();
+      if (list.isNotEmpty) {
+        parsedSchema = list;
+      }
+    }
+
     return InspectionModel(
       id: json['id'] as String? ?? '',
       serviceOrderId: (json['service_order_id'] ?? json['serviceOrderId']) as String? ?? '',
       mechanicId: (json['mechanic_id'] ?? json['mechanicId']) as String?,
       status: InspectionStatus.fromString(json['status'] as String?),
       summary: json['summary'] as String?,
+      templateId: (json['template_id'] ?? json['templateId']) as String?,
+      templateName: (json['template_name'] ?? json['templateName']) as String?,
+      checklistSchema: parsedSchema,
       startedAt: json['started_at'] != null ? DateTime.tryParse(json['started_at'] as String) : null,
       completedAt: json['completed_at'] != null ? DateTime.tryParse(json['completed_at'] as String) : null,
       reviewedBy: (json['reviewed_by'] ?? json['reviewedBy']) as String?,
@@ -95,6 +119,10 @@ class InspectionModel {
       if (mechanicId != null) 'mechanic_id': mechanicId,
       'status': status.value,
       if (summary != null) 'summary': summary,
+      if (templateId != null) 'template_id': templateId,
+      if (templateName != null) 'template_name': templateName,
+      if (checklistSchema != null)
+        'checklist_schema': checklistSchema!.map((e) => e.toJson()).toList(),
       if (startedAt != null) 'started_at': startedAt!.toIso8601String(),
       if (completedAt != null) 'completed_at': completedAt!.toIso8601String(),
       if (reviewedBy != null) 'reviewed_by': reviewedBy,
@@ -110,6 +138,9 @@ class InspectionModel {
     String? mechanicId,
     InspectionStatus? status,
     String? summary,
+    String? templateId,
+    String? templateName,
+    List<InspectionCheckItem>? checklistSchema,
     DateTime? startedAt,
     DateTime? completedAt,
     String? reviewedBy,
@@ -123,6 +154,9 @@ class InspectionModel {
       mechanicId: mechanicId ?? this.mechanicId,
       status: status ?? this.status,
       summary: summary ?? this.summary,
+      templateId: templateId ?? this.templateId,
+      templateName: templateName ?? this.templateName,
+      checklistSchema: checklistSchema ?? this.checklistSchema,
       startedAt: startedAt ?? this.startedAt,
       completedAt: completedAt ?? this.completedAt,
       reviewedBy: reviewedBy ?? this.reviewedBy,

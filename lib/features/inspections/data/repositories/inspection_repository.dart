@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pitmate/core/errors/app_exception.dart';
 import 'package:pitmate/core/utils/result.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 import '../models/inspection_finding_model.dart';
 import '../models/inspection_model.dart';
@@ -24,6 +25,12 @@ abstract class IInspectionRepository {
   Future<Result<InspectionModel>> createOrGetInspection(
     String serviceOrderId, {
     String? mechanicId,
+  });
+  Future<Result<InspectionModel>> updateChecklistSchema({
+    required String inspectionId,
+    required List<InspectionCheckItem> checklistSchema,
+    String? templateId,
+    String? templateName,
   });
   Future<Result<ServiceOrderTelemetry?>> fetchOrderTelemetry(String orderId);
   Future<Result<List<Map<String, dynamic>>>> fetchInspectionsList();
@@ -272,7 +279,7 @@ class InspectionRepository implements IInspectionRepository {
     try {
       final res = await client
           .from('service_orders')
-          .select('*, vehicles(*), customers(*)')
+          .select('*, vehicles(*), customers(*), service_templates(name)')
           .eq('id', orderId)
           .maybeSingle();
 
@@ -301,9 +308,11 @@ class InspectionRepository implements IInspectionRepository {
       final res = await client
           .from('inspections')
           .select('''
-            id, service_order_id, mechanic_id, status, summary, started_at, completed_at, created_at, updated_at,
+            id, service_order_id, mechanic_id, status, summary, template_id, template_name, checklist_schema, started_at, completed_at, created_at, updated_at,
             service_orders(
               id, order_number, status, odometer, customer_complaint, assigned_bay, fuel_level,
+              service_template_id, workflow_mode,
+              service_templates(name),
               customers(full_name, phone_number),
               vehicles(license_plate, make, model, year)
             ),
@@ -319,6 +328,44 @@ class InspectionRepository implements IInspectionRepository {
     } catch (e) {
       return Result.failure(
         DatabaseException('Failed to fetch inspections list: $e', originalException: e),
+      );
+    }
+  }
+
+  @override
+  Future<Result<InspectionModel>> updateChecklistSchema({
+    required String inspectionId,
+    required List<InspectionCheckItem> checklistSchema,
+    String? templateId,
+    String? templateName,
+  }) async {
+    try {
+      final client = _client;
+      if (client == null) {
+        return const Result.failure(
+          DatabaseException('Supabase client not initialized'),
+        );
+      }
+      final res = await client.rpc(
+        'update_inspection_checklist_schema',
+        params: {
+          'p_inspection_id': inspectionId,
+          'p_checklist_schema': checklistSchema.map((e) => e.toJson()).toList(),
+          if (templateId != null && templateId.isNotEmpty) 'p_template_id': templateId,
+          if (templateName != null && templateName.trim().isNotEmpty) 'p_template_name': templateName.trim(),
+        },
+      );
+      final map = res is Map<String, dynamic>
+          ? res
+          : (res is List && res.isNotEmpty ? Map<String, dynamic>.from(res.first as Map) : <String, dynamic>{});
+      return Result.success(InspectionModel.fromJson(map));
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to update inspection checklist: ${e.message}', code: e.code, originalException: e),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to update inspection checklist: $e', originalException: e),
       );
     }
   }

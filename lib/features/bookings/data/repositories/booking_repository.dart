@@ -11,7 +11,7 @@ class BookingRepository {
   Future<List<BookingModel>> fetchCustomerBookings(String customerId) async {
     final response = await _supabase
         .from('bookings')
-        .select('*, vehicles(license_plate, make, model)')
+        .select('*, vehicles(license_plate, make, model), service_templates(name)')
         .eq('customer_id', customerId)
         .order('booking_date', ascending: false);
 
@@ -23,7 +23,7 @@ class BookingRepository {
   Future<List<BookingModel>> fetchAdminBookings({BookingStatus? status}) async {
     var query = _supabase
         .from('bookings')
-        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model)');
+        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model), service_templates(name)');
 
     if (status != null) {
       query = query.eq('status', status.toDbString());
@@ -51,7 +51,7 @@ class BookingRepository {
     final response = await _supabase
         .from('bookings')
         .insert(data)
-        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model)')
+        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model), service_templates(name)')
         .single();
 
     return BookingModel.fromJson(response);
@@ -74,7 +74,7 @@ class BookingRepository {
         .from('bookings')
         .update(updates)
         .eq('id', bookingId)
-        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model)')
+        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model), service_templates(name)')
         .single();
 
     return BookingModel.fromJson(response);
@@ -97,7 +97,7 @@ class BookingRepository {
           'updated_at': DateTime.now().toIso8601String(),
         })
         .eq('id', bookingId)
-        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model)')
+        .select('*, customers(full_name, phone_number, email), vehicles(license_plate, make, model), service_templates(name)')
         .single();
 
     return BookingModel.fromJson(response);

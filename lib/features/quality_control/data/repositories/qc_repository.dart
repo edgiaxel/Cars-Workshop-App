@@ -39,6 +39,13 @@ abstract class IQcRepository {
     required String qcInspectionId,
     required String correctionNotes,
   });
+
+  /// Appends a custom QC verification check via database RPC `add_qc_checklist_item`.
+  Future<Result<QcChecklistItemModel>> addChecklistItem({
+    required String qcInspectionId,
+    required String category,
+    required String itemName,
+  });
 }
 
 /// Supabase implementation of [IQcRepository] communicating directly with real Postgres tables and RPCs.
@@ -244,6 +251,43 @@ class QcRepository implements IQcRepository {
     } catch (e) {
       return Result.failure(
         DatabaseException('Failed to return order to repair via RPC: $e', originalException: e),
+      );
+    }
+  }
+
+  @override
+  Future<Result<QcChecklistItemModel>> addChecklistItem({
+    required String qcInspectionId,
+    required String category,
+    required String itemName,
+  }) async {
+    final client = _client;
+    if (client == null) {
+      return const Result.failure(
+        NetworkException('Supabase client is not initialized.'),
+      );
+    }
+
+    try {
+      final res = await client.rpc(
+        'add_qc_checklist_item',
+        params: {
+          'p_qc_inspection_id': qcInspectionId,
+          'p_category': category.trim(),
+          'p_item_name': itemName.trim(),
+        },
+      );
+      final map = res is Map<String, dynamic>
+          ? res
+          : (res is List && res.isNotEmpty ? Map<String, dynamic>.from(res.first as Map) : <String, dynamic>{});
+      return Result.success(QcChecklistItemModel.fromJson(map));
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to add QC checklist item: ${e.message}', code: e.code, originalException: e),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to add QC checklist item: $e', originalException: e),
       );
     }
   }

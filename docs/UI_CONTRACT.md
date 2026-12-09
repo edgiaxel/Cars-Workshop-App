@@ -72,3 +72,47 @@ Subagents MUST NOT modify `app_router.dart`, `role_navigation.dart`, `pitmate_th
   - Worktree 1 (`feature/m9-admin-floor-guards`): `admin_bookings_screen.dart`, `customer_intake_modal.dart`, `admin_workshop_floor_screen.dart`, `dispatch_operations_modal.dart`, `admin_part_requests_screen.dart`, `admin_overview_screen.dart`, plus matching admin floor/bookings/part widget tests.
   - Worktree 2 (`feature/m9-admin-review-estimate-qc-guards`): `admin_inspection_review_screen.dart`, `admin_estimate_builder_screen.dart`, `admin_qc_screen.dart`, plus matching review/estimate/qc widget tests.
   - Worktree 3 (`feature/m9-mechanic-customer-guards`): `operation_workspace_screen.dart`, `inspection_workspace_screen.dart`, `mechanic_home_screen.dart`, `customer_estimate_approval_screen.dart`, `customer_tracking_screen.dart`, `book_service_screen.dart`, `customer_appointments_screen.dart`, plus matching mechanic/customer widget tests.
+
+
+---
+
+## 8. M10 Shared Contract (Locked Before Parallel Worktrees)
+
+### Design Read & Dial Alignment
+- Multi-role automotive workshop operating system (Admin, Mechanic, Customer) for hands-on technicians, service advisors, and vehicle owners, in a PitMate motorsport-engineering industrial style, dial **ENERGY 2 / RHYTHM 2 / MOTION 2**.
+- **Anti-Slop & Typography Rule:** Zero em dashes anywhere in UI strings, tooltips, docs, or handoff reports (use `-` or `:`). Keep decorative status dots/pulses absent and let `StatusBadge` / category chips carry real semantic state.
+
+### WCAG AA Contrast Requirements (New & Updated M10 UI)
+- White (`#FFFFFF`) on `AppColors.racingRed` (`#B2221C`) -> `6.69:1` (PASS; use `AppColors.racingRed` for white-text primary CTA buttons and unread/popup badges, NOT `accentRed` `#E5483B`).
+- Secondary muted text on light surface (`#FFFFFF`): use `const Color(0xFF535961)` (`7.07:1`, PASS), never `#737982`.
+- Warning text on light surface (`#FFFFFF`): use `const Color(0xFF9A6210)` (`5.09:1`, PASS); on dark surface (`#1B2025`): use `AppColors.warningDark` (`#E6B45A`, `8.63:1`, PASS).
+- Minimum interactive touch target: `44x44px` on all mobile & desktop action buttons and dismiss icons.
+- Responsive width guarantee: zero horizontal overflow from `320px` mobile to `1280px` desktop.
+
+### Realtime Top-Popup Notifications Contract (`lib/features/notifications/`)
+- **DB & RLS:** `public.notifications` has `REPLICA IDENTITY FULL` in `supabase_realtime`. All workflow RPCs (`bookings` triggers, `create_service_order_intake`, `assign_inspection_mechanic`, `claim_inspection`, `submit_inspection`, `publish_estimate_to_customer`, `authorize_estimate_items`, `dispatch_order_operations`, `start/pause/resume/complete_task_operation`, `request/resolve_task_assistance`, `report/update_additional_finding`, `request/fulfill/reject_part_request`, `consume_and_return_parts`, `adjust_stock`, `submit_order_for_qc`, `record_qc_result`, `return_to_repair_from_qc`, `generate_service_order_invoice`, `record_invoice_payment`, `record_invoice_refund`, `mark_mechanic_earning_paid`, `record_vehicle_handover`, `process_due_reminders`, `create_maintenance_reminder`) emit role-targeted persistent notifications containing `metadata.route`.
+- **Provider API (`notificationsNotifierProvider`):**
+  - `NotificationsState`: `notifications`, `isLoading`, `errorMessage`, `pendingPopups` (FIFO queue, max 2 visible banners), `realtimeEventVersion` (`int`, increments on every incoming realtime insert/update), `lastEventType`.
+  - `NotificationsNotifier`: `dismissPopup(String id)`, `clearPopups()`, `markAsRead(String id)`, `markAllAsRead(String userId)`.
+- **Overlay Mount (`lib/main.dart` -> `RealtimeNotificationOverlay`):**
+  - Mounted once inside `MaterialApp.router(builder: (context, child) => RealtimeNotificationOverlay(child: child ?? const SizedBox.shrink()))`.
+  - Accepts `onNavigate` callback defaulting to `appRouter.go(route)` (never `context.go` inside `MaterialApp.router.builder`, which sits above `GoRouter`'s `Navigator`).
+- **Auto-Refresh Hook:** Portal screens listen with `ref.listen<int>(notificationsNotifierProvider.select((s) => s.realtimeEventVersion), (_, __) { ... })` to silently refresh data when a live notification arrives.
+
+### Dynamic Service Templates, Packages & Custom Checklist Contract
+- **Canonical Models (`lib/features/service_templates/models/service_template_model.dart`):** `TemplateKind` (`template` | `package`), `InspectionCheckItem`, `TemplateEstimateLine`, `TemplateOperationBlueprint`, `TemplateQcItem`, `ServiceTemplateModel`. Integer cents (`BIGINT`) only for prices.
+- **Repository (`lib/features/service_templates/data/service_template_repository.dart`):** `IServiceTemplateRepository` (`fetchTemplates`, `fetchTemplateById`, `upsertTemplate`, `toggleActive`) exposed via `serviceTemplateRepositoryProvider`.
+- **Additive Schema & RPC Contracts:**
+  - `bookings.service_template_id` -> `BookingModel.serviceTemplateId`, `BookingModel.serviceTemplateName`.
+  - `service_orders.service_template_id`, `service_orders.workflow_mode` (`'scoped' | 'full' | 'custom'`) -> `ServiceOrderModel`, `ServiceOrderTelemetry`, `CustomerTrackingSummary`, `CustomerServiceOrderHistoryItem`.
+  - `inspections.template_id`, `inspections.template_name`, `inspections.checklist_schema` -> `InspectionModel.checklistSchema` (`List<InspectionCheckItem>?`).
+  - Runtime mutations hit `update_inspection_checklist_schema` (`IInspectionRepository.updateChecklistSchema`) and `add_qc_checklist_item` (`IQcRepository.addChecklistItem`).
+- **Navigation & Route Contract:**
+  - `RoutePaths.adminServiceCatalog = '/admin/service-catalog'` mapped to `AdminServiceCatalogScreen` in `app_router.dart` and appended at **index `13`** of `RoleNavigation.adminNavItems` (preserving indices `0..12`).
+  - `RoleNavItem.section` renders tracked uppercase group headers in `ResponsiveRoleScaffold` desktop sidebar & mobile drawer.
+
+### M10 Parallel Worktree Ownership Boundaries
+- **Main (Locked Shared Core - DO NOT MODIFY in worktrees):** `lib/main.dart`, `lib/app/**`, `lib/shared/**`, `lib/features/service_templates/models/**`, `lib/features/service_templates/data/**`, `lib/features/bookings/data/**`, `lib/features/service_orders/data/**`, `lib/features/inspections/data/**`, `lib/features/quality_control/data/**`, `lib/features/customer_tracking/models/**`, `lib/features/customer_tracking/data/**`, `supabase/migrations/**`.
+- **WT-1 (`feature/m10-realtime-notifications-popup`):** `lib/features/notifications/**`, `test/unit/notifications/**`, `test/widget/notifications/**`.
+- **WT-2 (`feature/m10-admin-templates-workflow`):** `lib/features/service_templates/presentation/**`, `lib/features/admin/presentation/**`, `lib/features/quality_control/presentation/admin_qc_screen.dart`, `test/unit/service_templates/**`, `test/widget/admin/**`, `test/widget/quality_control/**`.
+- **WT-3 (`feature/m10-mechanic-customer-dynamic-flow`):** `lib/features/mechanic/presentation/**`, `lib/features/bookings/presentation/screens/book_service_screen.dart`, `lib/features/customer_tracking/presentation/customer_tracking_screen.dart`, `lib/features/invoices/presentation/customer_invoices_screen.dart`, `test/widget/mechanic/**`, `test/widget/bookings/**`, `test/widget/customer_tracking/**`.

@@ -14,11 +14,17 @@ class NotificationsState {
     this.notifications = const [],
     this.isLoading = false,
     this.errorMessage,
+    this.pendingPopups = const [],
+    this.realtimeEventVersion = 0,
+    this.lastEventType,
   });
 
   final List<NotificationItem> notifications;
   final bool isLoading;
   final String? errorMessage;
+  final List<NotificationItem> pendingPopups;
+  final int realtimeEventVersion;
+  final String? lastEventType;
 
   int get unreadCount => notifications.where((n) => !n.isRead).length;
 
@@ -26,11 +32,17 @@ class NotificationsState {
     List<NotificationItem>? notifications,
     bool? isLoading,
     String? errorMessage,
+    List<NotificationItem>? pendingPopups,
+    int? realtimeEventVersion,
+    String? lastEventType,
   }) {
     return NotificationsState(
       notifications: notifications ?? this.notifications,
       isLoading: isLoading ?? this.isLoading,
       errorMessage: errorMessage,
+      pendingPopups: pendingPopups ?? this.pendingPopups,
+      realtimeEventVersion: realtimeEventVersion ?? this.realtimeEventVersion,
+      lastEventType: lastEventType ?? this.lastEventType,
     );
   }
 }
@@ -103,6 +115,16 @@ class NotificationsNotifier extends Notifier<NotificationsState> {
     }).toList();
     state = state.copyWith(notifications: updated);
     await _repository.markAllAsRead(userId);
+  }
+
+  void dismissPopup(String id) {
+    state = state.copyWith(
+      pendingPopups: state.pendingPopups.where((n) => n.id != id).toList(),
+    );
+  }
+
+  void clearPopups() {
+    state = state.copyWith(pendingPopups: const []);
   }
 }
 

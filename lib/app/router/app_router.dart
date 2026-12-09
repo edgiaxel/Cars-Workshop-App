@@ -33,6 +33,7 @@ import 'package:pitmate/features/customer_tracking/presentation/customer_trackin
 import 'package:pitmate/features/reminders/presentation/customer_reminders_screen.dart';
 import 'package:pitmate/features/auth/presentation/screens/reset_password_screen.dart';
 import 'package:pitmate/features/profile/presentation/profile_screen.dart';
+import 'package:pitmate/features/service_templates/presentation/admin_service_catalog_screen.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Application router for PitMate connected to live authentication.
@@ -190,6 +191,10 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: RoutePaths.adminReminders,
       builder: (context, state) => const AdminRemindersScreen(),
+    ),
+    GoRoute(
+      path: RoutePaths.adminServiceCatalog,
+      builder: (context, state) => const AdminServiceCatalogScreen(),
     ),
     GoRoute(
       path: RoutePaths.mechanic,

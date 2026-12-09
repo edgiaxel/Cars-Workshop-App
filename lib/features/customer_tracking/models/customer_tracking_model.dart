@@ -80,6 +80,9 @@ class CustomerTrackingSummary {
     this.orderId,
     this.orderNumber,
     this.status,
+    this.serviceTemplateId,
+    this.serviceTemplateName,
+    this.workflowMode = 'scoped',
     this.currentStageIndex = 0,
     this.createdAt,
     this.vehicleMake,
@@ -105,6 +108,9 @@ class CustomerTrackingSummary {
   final String? orderId;
   final String? orderNumber;
   final String? status;
+  final String? serviceTemplateId;
+  final String? serviceTemplateName;
+  final String workflowMode;
   final int currentStageIndex;
   final DateTime? createdAt;
   final String? vehicleMake;
@@ -151,6 +157,9 @@ class CustomerTrackingSummary {
       orderId: json['order_id'] as String?,
       orderNumber: json['order_number'] as String?,
       status: json['status'] as String?,
+      serviceTemplateId: json['service_template_id'] as String?,
+      serviceTemplateName: json['service_template_name'] as String?,
+      workflowMode: json['workflow_mode'] as String? ?? 'scoped',
       currentStageIndex: (json['current_stage_index'] as num?)?.toInt() ?? 0,
       createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at'] as String) : null,
       vehicleMake: vehicle?['make'] as String?,
@@ -183,6 +192,9 @@ class CustomerServiceOrderHistoryItem {
     required this.odometer,
     this.customerComplaint,
     this.assignedBay,
+    this.serviceTemplateId,
+    this.serviceTemplateName,
+    this.workflowMode = 'scoped',
     required this.createdAt,
     required this.updatedAt,
     this.vehicleMake,
@@ -203,6 +215,9 @@ class CustomerServiceOrderHistoryItem {
   final int odometer;
   final String? customerComplaint;
   final String? assignedBay;
+  final String? serviceTemplateId;
+  final String? serviceTemplateName;
+  final String workflowMode;
   final DateTime createdAt;
   final DateTime updatedAt;
   final String? vehicleMake;
@@ -232,6 +247,7 @@ class CustomerServiceOrderHistoryItem {
 
   factory CustomerServiceOrderHistoryItem.fromJson(Map<String, dynamic> json) {
     final vehicle = json['vehicles'] as Map<String, dynamic>?;
+    final templateData = json['service_templates'] as Map<String, dynamic>?;
 
     Map<String, dynamic>? activeInvoice;
     final rawInvoices = json['invoices'];
@@ -274,6 +290,10 @@ class CustomerServiceOrderHistoryItem {
       odometer: (json['odometer'] as num?)?.toInt() ?? 0,
       customerComplaint: json['customer_complaint'] as String?,
       assignedBay: json['assigned_bay'] as String?,
+      serviceTemplateId: json['service_template_id'] as String?,
+      serviceTemplateName:
+          (templateData?['name'] as String?) ?? (json['service_template_name'] as String?),
+      workflowMode: json['workflow_mode'] as String? ?? 'scoped',
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
           : DateTime.now(),

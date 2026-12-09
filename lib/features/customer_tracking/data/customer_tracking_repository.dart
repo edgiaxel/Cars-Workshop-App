@@ -47,7 +47,9 @@ class CustomerTrackingRepository {
       final res = await _supabase
           .from('service_orders')
           .select(
-            'id, order_number, status, odometer, customer_complaint, assigned_bay, created_at, updated_at, '
+            'id, order_number, status, odometer, customer_complaint, assigned_bay, '
+            'service_template_id, workflow_mode, created_at, updated_at, '
+            'service_templates(name), '
             'vehicles(make, model, year, license_plate), '
             'invoices(id, invoice_number, status, total_amount_cents, amount_paid_cents, outstanding_balance_cents, created_at)',
           )

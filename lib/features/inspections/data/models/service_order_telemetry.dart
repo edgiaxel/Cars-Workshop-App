@@ -14,6 +14,9 @@ class ServiceOrderTelemetry {
     this.fuelLevel,
     this.assignedBay,
     this.status = 'inspection_pending',
+    this.serviceTemplateId,
+    this.serviceTemplateName,
+    this.workflowMode = 'scoped',
   });
 
   final String orderId;
@@ -29,6 +32,9 @@ class ServiceOrderTelemetry {
   final String? fuelLevel;
   final String? assignedBay;
   final String status;
+  final String? serviceTemplateId;
+  final String? serviceTemplateName;
+  final String workflowMode;
 
   String get vehicleDisplayName => '$year $make $model';
   String get formattedOdometer => '${odometer.toString().replaceAllMapped(
@@ -39,6 +45,7 @@ class ServiceOrderTelemetry {
   factory ServiceOrderTelemetry.fromJson(Map<String, dynamic> json) {
     final vehicle = json['vehicles'] as Map<String, dynamic>? ?? {};
     final customer = json['customers'] as Map<String, dynamic>? ?? {};
+    final templateData = json['service_templates'] as Map<String, dynamic>?;
 
     return ServiceOrderTelemetry(
       orderId: json['id'] as String? ?? '',
@@ -54,6 +61,9 @@ class ServiceOrderTelemetry {
       fuelLevel: json['fuel_level'] as String?,
       assignedBay: json['assigned_bay'] as String?,
       status: json['status'] as String? ?? 'inspection_pending',
+      serviceTemplateId: json['service_template_id'] as String?,
+      serviceTemplateName: (templateData?['name'] as String?) ?? (json['service_template_name'] as String?),
+      workflowMode: json['workflow_mode'] as String? ?? 'scoped',
     );
   }
 
@@ -72,6 +82,9 @@ class ServiceOrderTelemetry {
       'fuel_level': fuelLevel,
       'assigned_bay': assignedBay,
       'status': status,
+      'service_template_id': serviceTemplateId,
+      'service_template_name': serviceTemplateName,
+      'workflow_mode': workflowMode,
     };
   }
 }

@@ -28,6 +28,16 @@ class NotificationItem {
   final Map<String, dynamic> metadata;
   final DateTime createdAt;
 
+  /// Normalized deep-link route path emitted in `metadata['route']`, if present.
+  String? get routePath {
+    final raw = metadata['route'];
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+    return null;
+  }
+
   factory NotificationItem.fromJson(Map<String, dynamic> json) {
     return NotificationItem(
       id: json['id'] as String,

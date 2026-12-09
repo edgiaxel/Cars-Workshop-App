@@ -26,6 +26,7 @@ class RoutePaths {
   static const String adminHandover = '/admin/handover';
   static const String adminReports = '/admin/reports';
   static const String adminReminders = '/admin/reminders';
+  static const String adminServiceCatalog = '/admin/service-catalog';
 
   // Mechanic subsystem paths
   static const String mechanic = '/mechanic';

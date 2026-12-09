@@ -8,6 +8,7 @@ import 'package:pitmate/features/inspections/data/models/inspection_finding_mode
 import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class FakeAdminReviewRepository implements IInspectionRepository {
   FakeAdminReviewRepository({
@@ -83,6 +84,22 @@ class FakeAdminReviewRepository implements IInspectionRepository {
         },
       },
     ]);
+  }
+
+  @override
+  Future<Result<InspectionModel>> updateChecklistSchema({
+    required String inspectionId,
+    required List<InspectionCheckItem> checklistSchema,
+    String? templateId,
+    String? templateName,
+  }) async {
+    return Result.success(
+      inspection.copyWith(
+        checklistSchema: checklistSchema,
+        templateId: templateId,
+        templateName: templateName,
+      ),
+    );
   }
 }
 

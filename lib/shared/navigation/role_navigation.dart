@@ -10,85 +10,105 @@ import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
 class RoleNavigation {
   const RoleNavigation._();
 
-  /// Canonical navigation items for Workshop Admin role (8 items).
+  /// Canonical navigation items for Workshop Admin role (14 items).
   static const List<RoleNavItem> adminNavItems = [
     RoleNavItem(
       label: 'Workshop Overview',
       icon: Icons.dashboard_outlined,
       selectedIcon: Icons.dashboard,
       path: RoutePaths.admin,
+      section: 'OPERATIONS',
     ),
     RoleNavItem(
       label: 'Customers & Fleet',
       icon: Icons.people_outline,
       selectedIcon: Icons.people,
       path: RoutePaths.adminCustomers,
+      section: 'OPERATIONS',
     ),
     RoleNavItem(
       label: 'Workshop Floor',
       icon: Icons.garage_outlined,
       selectedIcon: Icons.garage,
       path: RoutePaths.adminWorkshopFloor,
+      section: 'OPERATIONS',
     ),
     RoleNavItem(
       label: 'Bay Schedule & Bookings',
       icon: Icons.calendar_month_outlined,
       selectedIcon: Icons.calendar_month,
       path: RoutePaths.adminBookings,
+      section: 'OPERATIONS',
     ),
     RoleNavItem(
       label: 'Inspection Review',
       icon: Icons.assignment_outlined,
       selectedIcon: Icons.assignment,
       path: RoutePaths.adminInspectionReview,
+      section: 'OPERATIONS',
     ),
     RoleNavItem(
       label: 'Inventory & Stock',
       icon: Icons.inventory_2_outlined,
       selectedIcon: Icons.inventory_2,
       path: RoutePaths.adminInventory,
+      section: 'INVENTORY & FLOOR',
     ),
     RoleNavItem(
       label: 'Part Requests',
       icon: Icons.handyman_outlined,
       selectedIcon: Icons.handyman,
       path: RoutePaths.adminPartRequests,
+      section: 'INVENTORY & FLOOR',
     ),
     RoleNavItem(
       label: 'Compensation',
       icon: Icons.payments_outlined,
       selectedIcon: Icons.payments,
       path: RoutePaths.adminCompensation,
+      section: 'INVENTORY & FLOOR',
     ),
     RoleNavItem(
       label: 'Quality Control',
       icon: Icons.fact_check_outlined,
       selectedIcon: Icons.fact_check,
       path: RoutePaths.adminQualityControl,
+      section: 'FINANCE & DELIVERY',
     ),
     RoleNavItem(
       label: 'Invoices & Billing',
       icon: Icons.receipt_long_outlined,
       selectedIcon: Icons.receipt_long,
       path: RoutePaths.adminInvoices,
+      section: 'FINANCE & DELIVERY',
     ),
     RoleNavItem(
       label: 'Vehicle Handover',
       icon: Icons.key_outlined,
       selectedIcon: Icons.key,
       path: RoutePaths.adminHandover,
+      section: 'FINANCE & DELIVERY',
     ),
     RoleNavItem(
       label: 'Reports & Analytics',
       icon: Icons.analytics_outlined,
       selectedIcon: Icons.analytics,
       path: RoutePaths.adminReports,
+      section: 'INSIGHTS & CATALOG',
     ),
     RoleNavItem(
       label: 'Service Reminders',
       icon: Icons.notifications_active_outlined,
       selectedIcon: Icons.notifications_active,
       path: RoutePaths.adminReminders,
+      section: 'INSIGHTS & CATALOG',
+    ),
+    RoleNavItem(
+      label: 'Service Catalog',
+      icon: Icons.layers_outlined,
+      selectedIcon: Icons.layers,
+      path: RoutePaths.adminServiceCatalog,
+      section: 'INSIGHTS & CATALOG',
     ),
   ];
 
