@@ -277,7 +277,7 @@ class _CustomerEstimateApprovalScreenState
 
   Future<void> _handleApproveEstimate() async {
     final est = _estimate;
-    if (est == null) return;
+    if (est == null || est.status != EstimateStatus.sent) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -412,7 +412,7 @@ class _CustomerEstimateApprovalScreenState
 
   Future<void> _handleRejectEstimate() async {
     final est = _estimate;
-    if (est == null) return;
+    if (est == null || est.status != EstimateStatus.sent) return;
 
     final reason = await showDialog<String>(
       context: context,
@@ -564,12 +564,22 @@ class _CustomerEstimateApprovalScreenState
                       _buildHeaderCard(context, isDark, textColor, mutedColor, borderColor),
                       const SizedBox(height: 16),
 
-                      if (_estimate!.status == EstimateStatus.approved ||
+                      if (_estimate!.status == EstimateStatus.draft) ...[
+                        _buildDraftBanner(isDark, textColor),
+                        const SizedBox(height: 16),
+                      ] else if (_estimate!.status == EstimateStatus.approved ||
                           _estimate!.status == EstimateStatus.partiallyApproved) ...[
+                        _buildDecidedBanner(context, isDark, textColor, _estimate!),
+                        const SizedBox(height: 12),
                         _buildApprovalSuccessCard(isDark, borderColor),
                         const SizedBox(height: 16),
                       ] else if (_estimate!.status == EstimateStatus.rejected) ...[
+                        _buildDecidedBanner(context, isDark, textColor, _estimate!),
+                        const SizedBox(height: 12),
                         _buildRejectionBanner(isDark, borderColor),
+                        const SizedBox(height: 16),
+                      ] else if (_estimate!.status == EstimateStatus.superseded) ...[
+                        _buildDecidedBanner(context, isDark, textColor, _estimate!),
                         const SizedBox(height: 16),
                       ],
 
@@ -618,8 +628,7 @@ class _CustomerEstimateApprovalScreenState
                       _buildGrandTotalCard(context, isDark, textColor, mutedColor, borderColor),
                       const SizedBox(height: 24),
 
-                      if (_estimate!.status == EstimateStatus.sent ||
-                          _estimate!.status == EstimateStatus.draft) ...[
+                      if (_estimate!.status == EstimateStatus.sent) ...[
                         _buildDecisionActionRow(),
                         const SizedBox(height: 24),
                       ],
@@ -832,6 +841,116 @@ class _CustomerEstimateApprovalScreenState
     );
   }
 
+  Widget _buildDraftBanner(bool isDark, Color textColor) {
+    final warningColor = isDark ? AppColors.warningDark : AppColors.warning;
+    return PitCard(
+      key: const Key('banner_estimate_draft'),
+      accentBorderLeft: warningColor,
+      color: warningColor.withValues(alpha: 0.12),
+      borderColor: warningColor.withValues(alpha: 0.4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.hourglass_top, color: warningColor, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'ESTIMATE BEING PREPARED',
+                  style: AppTypography.labelLarge(
+                    color: warningColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Your workshop advisor is still finalizing this estimate. Approval controls will become available once it is sent to you.',
+                  style: AppTypography.bodySmall(color: textColor),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDecidedBanner(
+    BuildContext context,
+    bool isDark,
+    Color textColor,
+    EstimateModel est,
+  ) {
+    final isApproved = est.status == EstimateStatus.approved ||
+        est.status == EstimateStatus.partiallyApproved;
+    final isRejected = est.status == EstimateStatus.rejected;
+    final accentColor = isApproved
+        ? (isDark ? AppColors.successDark : AppColors.success)
+        : (isRejected
+            ? (isDark ? AppColors.dangerDark : AppColors.danger)
+            : (isDark ? AppColors.infoDark : AppColors.info));
+
+    return PitCard(
+      key: const Key('banner_estimate_decided'),
+      accentBorderLeft: accentColor,
+      color: accentColor.withValues(alpha: 0.1),
+      borderColor: accentColor.withValues(alpha: 0.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(
+                isApproved
+                    ? Icons.verified_outlined
+                    : (isRejected
+                        ? Icons.cancel_outlined
+                        : Icons.history_toggle_off),
+                color: accentColor,
+                size: 20,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'ESTIMATE DECISION RECORDED',
+                  style: AppTypography.labelLarge(
+                    color: accentColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          StatusBadge(
+            label: est.status.displayName.toUpperCase(),
+            color: accentColor,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'This estimate is finalized (${est.status.displayName}). Authorization choices and optional item toggles are locked.',
+            style: AppTypography.bodySmall(color: textColor),
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            key: const Key('btn_back_to_repair_tracker'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: accentColor,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+            ),
+            onPressed: () => context.go(RoutePaths.customerTracking),
+            icon: const Icon(Icons.timeline, size: 18),
+            label: const Text('BACK TO REPAIR TRACKER'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRejectionBanner(bool isDark, Color borderColor) {
     return Container(
       key: const Key('card_rejection_banner'),
@@ -1001,8 +1120,7 @@ class _CustomerEstimateApprovalScreenState
     Color mutedColor,
     Color borderColor,
   ) {
-    final canEditOptional = _estimate?.status == EstimateStatus.sent ||
-        _estimate?.status == EstimateStatus.draft;
+    final bool canAuthorize = _estimate?.status == EstimateStatus.sent;
 
     return PitCard(
       padding: AppSpacing.p16,
@@ -1042,20 +1160,22 @@ class _CustomerEstimateApprovalScreenState
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (item.isOptional && canEditOptional)
+                  if (item.isOptional)
                     Checkbox(
                       key: Key('chk_optional_item_${item.id}'),
                       value: isOptSelected,
                       activeColor: AppColors.accentRed,
-                      onChanged: (val) {
-                        setState(() {
-                          if (val == true) {
-                            _selectedOptionalItemIds.add(item.id);
-                          } else {
-                            _selectedOptionalItemIds.remove(item.id);
-                          }
-                        });
-                      },
+                      onChanged: canAuthorize
+                          ? (val) {
+                              setState(() {
+                                if (val == true) {
+                                  _selectedOptionalItemIds.add(item.id);
+                                } else {
+                                  _selectedOptionalItemIds.remove(item.id);
+                                }
+                              });
+                            }
+                          : null,
                     ),
                   Expanded(
                     child: Column(

@@ -9,6 +9,7 @@ import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:pitmate/core/utils/result.dart';
 import '../../../app/theme/app_colors.dart';
 import '../../../app/theme/app_spacing.dart';
 import '../../../app/theme/app_typography.dart';
@@ -63,6 +64,7 @@ class InspectionWorkspaceScreen extends ConsumerStatefulWidget {
     this.initialTelemetry,
     this.repository,
     this.mechanicIdOverride,
+    this.onClaimInspection,
   });
 
   final String? serviceOrderId;
@@ -70,6 +72,8 @@ class InspectionWorkspaceScreen extends ConsumerStatefulWidget {
   final ServiceOrderTelemetry? initialTelemetry;
   final IInspectionRepository? repository;
   final String? mechanicIdOverride;
+  final Future<Result<InspectionModel>> Function(String inspectionId)?
+      onClaimInspection;
 
   @override
   ConsumerState<InspectionWorkspaceScreen> createState() =>
@@ -81,6 +85,7 @@ class _InspectionWorkspaceScreenState
   late final IInspectionRepository _repository;
   bool _isLoading = true;
   bool _isSubmitting = false;
+  bool _isClaiming = false;
   String? _errorMessage;
 
   String? _inspectionId;
@@ -284,60 +289,7 @@ class _InspectionWorkspaceScreenState
         }
       }
 
-      // Claim unassigned inspection FIRST so RLS policy is_mechanic_assigned_to_order
-      // permits reading service_orders during telemetry fetch.
-      bool didClaim = false;
-      if (client != null &&
-          currentUserId != null &&
-          currentUserId.isNotEmpty) {
-        try {
-          if (targetInspectionId != null && targetInspectionId.isNotEmpty) {
-            final claimed = await client
-                .from('inspections')
-                .update({
-                  'mechanic_id': currentUserId,
-                  'status': 'in_progress',
-                  'started_at': DateTime.now().toUtc().toIso8601String(),
-                })
-                .eq('id', targetInspectionId)
-                .isFilter('mechanic_id', null)
-                .select('id');
-            didClaim = (claimed as List).isNotEmpty;
-          } else {
-            final claimed = await client
-                .from('inspections')
-                .update({
-                  'mechanic_id': currentUserId,
-                  'status': 'in_progress',
-                  'started_at': DateTime.now().toUtc().toIso8601String(),
-                })
-                .eq('service_order_id', orderId)
-                .isFilter('mechanic_id', null)
-                .select('id');
-            didClaim = (claimed as List).isNotEmpty;
-          }
-        } catch (_) {}
-      }
-
-      if (didClaim) {
-        final refreshedList = await _repository.fetchInspectionsList();
-        if (refreshedList.isSuccess && refreshedList.dataOrNull != null) {
-          available = _filterAndSortInspections(
-            refreshedList.dataOrNull!,
-            currentUserId,
-          );
-          if (targetInspectionId != null) {
-            for (final row in available) {
-              if (row['id'] == targetInspectionId) {
-                matchedRow = row;
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      // 1. Fetch telemetry
+      // 1. Fetch telemetry (RLS allows reading unassigned active inspection orders before explicit claim)
       if (widget.initialTelemetry != null) {
         _telemetry = widget.initialTelemetry;
       } else {
@@ -470,7 +422,94 @@ class _InspectionWorkspaceScreenState
       _currentInspection?.status == InspectionStatus.completed ||
       _currentInspection?.status == InspectionStatus.reviewed;
 
+  bool get _isCurrentUserAdmin {
+    final auth = ref.read(authNotifierProvider);
+    return auth is AuthAuthenticated && auth.userProfile.role.isAdmin;
+  }
+
+  bool get _needsClaim =>
+      _currentInspection != null &&
+      !_isCurrentInspectionSubmitted &&
+      (_currentInspection!.mechanicId == null ||
+          _currentInspection!.mechanicId!.isEmpty);
+
+  bool get _isLockedByOtherMechanic {
+    final insp = _currentInspection;
+    if (insp == null || _isCurrentInspectionSubmitted || _isCurrentUserAdmin) {
+      return false;
+    }
+    final inspMechId = insp.mechanicId;
+    if (inspMechId == null || inspMechId.isEmpty) return false;
+    final currentUserId = _resolveCurrentUserId(_tryGetClient());
+    if (currentUserId == null || currentUserId.isEmpty) return false;
+    return inspMechId != currentUserId;
+  }
+
+  bool get _isChecklistLocked =>
+      _isCurrentInspectionSubmitted || _needsClaim || _isLockedByOtherMechanic;
+
+  Future<void> _handleClaimInspection() async {
+    final insp = _currentInspection;
+    if (insp == null || _isClaiming) return;
+
+    setState(() => _isClaiming = true);
+    try {
+      final Result<InspectionModel> result;
+      final repo = _repository;
+      if (widget.onClaimInspection != null) {
+        result = await widget.onClaimInspection!(insp.id);
+      } else if (repo is InspectionRepository) {
+        result = await repo.claimInspection(insp.id);
+      } else {
+        result = await InspectionRepository().claimInspection(insp.id);
+      }
+
+      if (!mounted) return;
+      result.when(
+        success: (claimed) {
+          setState(() {
+            _currentInspection = claimed;
+            _inspectionId = claimed.id;
+            _availableInspections = _availableInspections.map((row) {
+              if (row['id'] == claimed.id) {
+                return {
+                  ...row,
+                  'mechanic_id': claimed.mechanicId,
+                  'status': claimed.status.value,
+                };
+              }
+              return row;
+            }).toList();
+          });
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text('Inspection claimed. Diagnostic checklist unlocked.'),
+                backgroundColor: AppColors.success,
+              ),
+            );
+        },
+        failure: (err) {
+          ScaffoldMessenger.of(context)
+            ..clearSnackBars()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(err.message),
+                backgroundColor: AppColors.danger,
+              ),
+            );
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isClaiming = false);
+      }
+    }
+  }
+
   void _markAllGoodInCategory(String category) {
+    if (_isChecklistLocked) return;
     setState(() {
       for (final entry in _itemsState.entries) {
         if (entry.value.category == category) {
@@ -483,6 +522,7 @@ class _InspectionWorkspaceScreenState
   }
 
   void _markAllFiveCategoriesGood() {
+    if (_isChecklistLocked) return;
     setState(() {
       for (final item in _itemsState.values) {
         item.isEvaluated = true;
@@ -505,6 +545,7 @@ class _InspectionWorkspaceScreenState
   }
 
   Future<void> _submitInspection() async {
+    if (_isChecklistLocked) return;
     if (!_isChecklistComplete) {
       final missing = kStandardInspectionCategories.keys
           .where((cat) => !_touchedCategories.contains(cat))
@@ -795,12 +836,30 @@ class _InspectionWorkspaceScreenState
                         const SizedBox(height: 12),
                         _buildAssignmentNoteBanner(isDark, textColor),
                       ],
+                      if (_needsClaim) ...[
+                        const SizedBox(height: 12),
+                        _buildClaimInspectionBanner(isDark, textColor),
+                      ] else if (_isLockedByOtherMechanic) ...[
+                        const SizedBox(height: 12),
+                        _buildOtherMechanicLockBanner(isDark, textColor),
+                      ],
                       const SizedBox(height: 16),
                       if (_isCurrentInspectionSubmitted) ...[
+                        _buildSubmittedBanner(isDark, textColor),
+                        const SizedBox(height: 12),
                         _buildCompletedStateCard(
                           isDark,
                           textColor,
                           secondaryTextColor,
+                        ),
+                        const SizedBox(height: 20),
+                        _buildCategorySelector(isDark),
+                        const SizedBox(height: 16),
+                        _buildCategoryChecklist(
+                          isDark,
+                          textColor,
+                          secondaryTextColor,
+                          isLocked: true,
                         ),
                       ] else ...[
                         // Quick baseline action across all 5 categories
@@ -828,7 +887,9 @@ class _InspectionWorkspaceScreenState
                                   vertical: 10,
                                 ),
                               ),
-                              onPressed: _markAllFiveCategoriesGood,
+                              onPressed: _isChecklistLocked
+                                  ? null
+                                  : _markAllFiveCategoriesGood,
                               icon: const Icon(Icons.done_all, size: 18),
                               label: const Text(
                                 'MARK ALL 5 CATEGORIES GOOD',
@@ -848,6 +909,7 @@ class _InspectionWorkspaceScreenState
                           isDark,
                           textColor,
                           secondaryTextColor,
+                          isLocked: _isChecklistLocked,
                         ),
                         const SizedBox(height: 24),
 
@@ -856,11 +918,13 @@ class _InspectionWorkspaceScreenState
                           isDark,
                           textColor,
                           secondaryTextColor,
+                          isLocked: _isChecklistLocked,
                         ),
-                        const SizedBox(height: 24),
-
-                        // 5. Submit Section & Completeness Validator
-                        _buildSubmitBar(isDark),
+                        if (!_isLockedByOtherMechanic) ...[
+                          const SizedBox(height: 24),
+                          // 5. Submit Section & Completeness Validator
+                          _buildSubmitBar(isDark, isLocked: _isChecklistLocked),
+                        ],
                       ],
                       const SizedBox(height: 32),
                     ],
@@ -1064,6 +1128,168 @@ class _InspectionWorkspaceScreenState
                 ),
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildClaimInspectionBanner(bool isDark, Color textColor) {
+    final warningColor = isDark ? AppColors.warningDark : AppColors.warning;
+    return PitCard(
+      key: const Key('banner_claim_inspection'),
+      accentBorderLeft: warningColor,
+      color: warningColor.withValues(alpha: 0.12),
+      borderColor: warningColor.withValues(alpha: 0.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.assignment_ind_outlined, color: warningColor, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'UNASSIGNED INSPECTION - CLAIM REQUIRED',
+                      style: AppTypography.labelSmall(
+                        color: warningColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Claim this vehicle inspection to unlock diagnostic checklists and submit findings.',
+                      style: AppTypography.bodySmall(
+                        color: textColor,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            key: const Key('btn_claim_inspection'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.accentRed,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+            ),
+            onPressed: _isClaiming ? null : _handleClaimInspection,
+            icon: _isClaiming
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Icon(Icons.play_arrow, size: 18),
+            label: Text(
+              _isClaiming ? 'CLAIMING...' : 'CLAIM & START INSPECTION',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOtherMechanicLockBanner(bool isDark, Color textColor) {
+    final dangerColor = isDark ? AppColors.dangerDark : AppColors.danger;
+    return PitCard(
+      key: const Key('banner_inspection_locked_other'),
+      accentBorderLeft: dangerColor,
+      color: dangerColor.withValues(alpha: 0.12),
+      borderColor: dangerColor.withValues(alpha: 0.4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.lock_outline, color: dangerColor, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'READ-ONLY: ASSIGNED TO ANOTHER MECHANIC',
+                  style: AppTypography.labelSmall(
+                    color: dangerColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'This inspection belongs to another technician. Checklist edits and submission are locked.',
+                  style: AppTypography.bodySmall(
+                    color: textColor,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubmittedBanner(bool isDark, Color textColor) {
+    final successColor = isDark ? AppColors.successDark : AppColors.success;
+    return PitCard(
+      key: const Key('banner_inspection_submitted'),
+      accentBorderLeft: successColor,
+      color: successColor.withValues(alpha: 0.12),
+      borderColor: successColor.withValues(alpha: 0.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.lock_clock, color: successColor, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'INSPECTION COMPLETED & READ-ONLY',
+                      style: AppTypography.labelSmall(
+                        color: successColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Findings are locked after submission and await Admin estimate preparation.',
+                      style: AppTypography.bodySmall(
+                        color: textColor,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            key: const Key('btn_inspection_back_to_queue'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: successColor,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+            ),
+            onPressed: () => context.go(RoutePaths.mechanic),
+            icon: const Icon(Icons.arrow_back, size: 18),
+            label: const Text('BACK TO MY QUEUE'),
           ),
         ],
       ),
@@ -1387,8 +1613,9 @@ class _InspectionWorkspaceScreenState
   Widget _buildCategoryChecklist(
     bool isDark,
     Color textColor,
-    Color secondaryTextColor,
-  ) {
+    Color secondaryTextColor, {
+    bool isLocked = false,
+  }) {
     final items = kStandardInspectionCategories[_selectedCategory] ?? [];
 
     return Column(
@@ -1407,26 +1634,29 @@ class _InspectionWorkspaceScreenState
                 fontWeight: FontWeight.w700,
               ),
             ),
-            // Quick action: Mark category as all good
-            TextButton.icon(
-              key: Key('mark-all-good-$_selectedCategory'),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 44),
-              ),
-              onPressed: () => _markAllGoodInCategory(_selectedCategory),
-              icon: const Icon(
-                Icons.done_all,
-                size: 18,
-                color: AppColors.success,
-              ),
-              label: Text(
-                'MARK ALL AS GOOD',
-                style: AppTypography.labelSmall(
-                  color: AppColors.success,
-                  fontWeight: FontWeight.w700,
+            if (!_isCurrentInspectionSubmitted)
+              // Quick action: Mark category as all good
+              TextButton.icon(
+                key: Key('mark-all-good-$_selectedCategory'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
+                onPressed: isLocked
+                    ? null
+                    : () => _markAllGoodInCategory(_selectedCategory),
+                icon: Icon(
+                  Icons.done_all,
+                  size: 18,
+                  color: isLocked ? secondaryTextColor : AppColors.success,
+                ),
+                label: Text(
+                  'MARK ALL AS GOOD',
+                  style: AppTypography.labelSmall(
+                    color: isLocked ? secondaryTextColor : AppColors.success,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
-            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -1438,6 +1668,7 @@ class _InspectionWorkspaceScreenState
             isDark,
             textColor,
             secondaryTextColor,
+            isLocked: isLocked,
           );
         }),
       ],
@@ -1448,8 +1679,9 @@ class _InspectionWorkspaceScreenState
     _ItemDiagnosticState itemState,
     bool isDark,
     Color textColor,
-    Color secondaryTextColor,
-  ) {
+    Color secondaryTextColor, {
+    bool isLocked = false,
+  }) {
     Color conditionColor;
     switch (itemState.condition) {
       case FindingCondition.good:
@@ -1512,6 +1744,7 @@ class _InspectionWorkspaceScreenState
                   label: 'Good',
                   color: AppColors.success,
                   isDark: isDark,
+                  isLocked: isLocked,
                 ),
                 const SizedBox(width: 8),
                 _buildConditionButton(
@@ -1520,6 +1753,7 @@ class _InspectionWorkspaceScreenState
                   label: 'Fair',
                   color: AppColors.warning,
                   isDark: isDark,
+                  isLocked: isLocked,
                 ),
                 const SizedBox(width: 8),
                 _buildConditionButton(
@@ -1528,6 +1762,7 @@ class _InspectionWorkspaceScreenState
                   label: 'Critical',
                   color: AppColors.danger,
                   isDark: isDark,
+                  isLocked: isLocked,
                 ),
               ],
             ),
@@ -1550,6 +1785,7 @@ class _InspectionWorkspaceScreenState
                     targetSeverity: SeverityLevel.low,
                     label: 'Low Priority',
                     isDark: isDark,
+                    isLocked: isLocked,
                   ),
                   const SizedBox(width: 8),
                   _buildSeverityButton(
@@ -1557,6 +1793,7 @@ class _InspectionWorkspaceScreenState
                     targetSeverity: SeverityLevel.medium,
                     label: 'Medium',
                     isDark: isDark,
+                    isLocked: isLocked,
                   ),
                   const SizedBox(width: 8),
                   _buildSeverityButton(
@@ -1564,6 +1801,7 @@ class _InspectionWorkspaceScreenState
                     targetSeverity: SeverityLevel.urgent,
                     label: 'Urgent',
                     isDark: isDark,
+                    isLocked: isLocked,
                   ),
                 ],
               ),
@@ -1582,12 +1820,16 @@ class _InspectionWorkspaceScreenState
             TextFormField(
               key: Key('notes-input-${itemState.itemName}'),
               initialValue: itemState.notes,
-              onChanged: (val) {
-                itemState.notes = val;
-                if (!itemState.isEvaluated && val.trim().isNotEmpty) {
-                  setState(() => itemState.isEvaluated = true);
-                }
-              },
+              enabled: !isLocked,
+              readOnly: isLocked,
+              onChanged: isLocked
+                  ? null
+                  : (val) {
+                      itemState.notes = val;
+                      if (!itemState.isEvaluated && val.trim().isNotEmpty) {
+                        setState(() => itemState.isEvaluated = true);
+                      }
+                    },
               decoration: InputDecoration(
                 hintText: 'e.g. Pad thickness measured at 2.8mm, uneven wear on inner edge',
                 filled: true,
@@ -1619,12 +1861,16 @@ class _InspectionWorkspaceScreenState
             TextFormField(
               key: Key('action-input-${itemState.itemName}'),
               initialValue: itemState.recommendedAction,
-              onChanged: (val) {
-                itemState.recommendedAction = val;
-                if (!itemState.isEvaluated && val.trim().isNotEmpty) {
-                  setState(() => itemState.isEvaluated = true);
-                }
-              },
+              enabled: !isLocked,
+              readOnly: isLocked,
+              onChanged: isLocked
+                  ? null
+                  : (val) {
+                      itemState.recommendedAction = val;
+                      if (!itemState.isEvaluated && val.trim().isNotEmpty) {
+                        setState(() => itemState.isEvaluated = true);
+                      }
+                    },
               decoration: InputDecoration(
                 hintText:
                     'e.g. Replace front brake pad set & skim/machine rotors',
@@ -1655,6 +1901,7 @@ class _InspectionWorkspaceScreenState
     required String label,
     required Color color,
     required bool isDark,
+    bool isLocked = false,
   }) {
     final isSelected =
         itemState.isEvaluated && itemState.condition == targetCondition;
@@ -1662,12 +1909,14 @@ class _InspectionWorkspaceScreenState
     return Expanded(
       child: InkWell(
         key: Key('condition-${itemState.itemName}-$label'),
-        onTap: () {
-          setState(() {
-            itemState.condition = targetCondition;
-            itemState.isEvaluated = true;
-          });
-        },
+        onTap: isLocked
+            ? null
+            : () {
+                setState(() {
+                  itemState.condition = targetCondition;
+                  itemState.isEvaluated = true;
+                });
+              },
         borderRadius: AppSpacing.roundedSmall,
         child: Container(
           constraints: const BoxConstraints(minHeight: 48),
@@ -1705,6 +1954,7 @@ class _InspectionWorkspaceScreenState
     required SeverityLevel targetSeverity,
     required String label,
     required bool isDark,
+    bool isLocked = false,
   }) {
     final isSelected = itemState.severity == targetSeverity;
     final color = targetSeverity == SeverityLevel.urgent
@@ -1716,7 +1966,9 @@ class _InspectionWorkspaceScreenState
     return Expanded(
       child: InkWell(
         key: Key('severity-${itemState.itemName}-$label'),
-        onTap: () => setState(() => itemState.severity = targetSeverity),
+        onTap: isLocked
+            ? null
+            : () => setState(() => itemState.severity = targetSeverity),
         borderRadius: AppSpacing.roundedSmall,
         child: Container(
           constraints: const BoxConstraints(minHeight: 48),
@@ -1754,8 +2006,9 @@ class _InspectionWorkspaceScreenState
   Widget _buildSummarySection(
     bool isDark,
     Color textColor,
-    Color secondaryTextColor,
-  ) {
+    Color secondaryTextColor, {
+    bool isLocked = false,
+  }) {
     return PitCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1788,6 +2041,8 @@ class _InspectionWorkspaceScreenState
           TextFormField(
             key: const Key('inspection-summary-input'),
             controller: _summaryController,
+            enabled: !isLocked,
+            readOnly: isLocked,
             maxLines: 4,
             decoration: InputDecoration(
               hintText: 'e.g. Powertrain and battery are in healthy condition. Front brake rotors have heat glazing and need resurfacing. Air filter replacement recommended.',
@@ -1809,13 +2064,13 @@ class _InspectionWorkspaceScreenState
     );
   }
 
-  Widget _buildSubmitBar(bool isDark) {
+  Widget _buildSubmitBar(bool isDark, {bool isLocked = false}) {
     final complete = _isChecklistComplete;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (!complete)
+        if (!complete && !isLocked)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             margin: const EdgeInsets.only(bottom: 12),
@@ -1852,7 +2107,7 @@ class _InspectionWorkspaceScreenState
           height: 52,
           child: ElevatedButton(
             key: const Key('btn_submit_inspection'),
-            onPressed: _isSubmitting ? null : _submitInspection,
+            onPressed: (_isSubmitting || isLocked) ? null : _submitInspection,
             style: ElevatedButton.styleFrom(
               backgroundColor: complete
                   ? AppColors.accentRed

@@ -141,8 +141,13 @@ void main() {
     ),
   ];
 
-  Widget buildCustomerApprovalScreen() {
-    final fakeRepo = _FakeCustomerEstimateRepository(sampleEstimate, sampleItems);
+  Widget buildCustomerApprovalScreen({
+    EstimateModel? estimateOverride,
+    List<EstimateItemModel>? itemsOverride,
+  }) {
+    final est = estimateOverride ?? sampleEstimate;
+    final items = itemsOverride ?? sampleItems;
+    final fakeRepo = _FakeCustomerEstimateRepository(est, items);
     return ProviderScope(
       overrides: [
         estimateRepositoryProvider.overrideWithValue(fakeRepo),
@@ -150,8 +155,8 @@ void main() {
       child: MaterialApp(
         theme: AppTheme.lightTheme,
         home: CustomerEstimateApprovalScreen(
-          initialEstimate: sampleEstimate,
-          initialItems: sampleItems,
+          initialEstimate: est,
+          initialItems: items,
           initialVehicleName: 'Honda Civic Type R',
           initialLicensePlate: 'B 5678 CIV',
           initialOrderNumber: 'SO-202611-0001',
@@ -270,5 +275,130 @@ void main() {
       expect(find.byKey(const Key('btn_customer_approve_work')), findsOneWidget);
       expect(find.byKey(const Key('btn_customer_reject_work')), findsOneWidget);
     });
+  });
+
+  group('CustomerEstimateApprovalScreen M9 Authorization Guards', () {
+    final optionalItems = [
+      ...sampleItems,
+      EstimateItemModel.create(
+        id: 'item-opt-1',
+        estimateId: 'est-cust-1',
+        itemType: EstimateItemType.part,
+        description: 'Cabin Air Filter Upgrade',
+        quantity: 1,
+        unitPriceCents: 35000000,
+        isOptional: true,
+      ),
+    ];
+
+    testWidgets(
+      'enables Approve/Decline buttons and optional switches ONLY when status is sent',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 1600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        await tester.pumpWidget(
+          buildCustomerApprovalScreen(
+            estimateOverride: sampleEstimate.copyWith(status: EstimateStatus.sent),
+            itemsOverride: optionalItems,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('banner_estimate_draft')), findsNothing);
+        expect(find.byKey(const Key('banner_estimate_decided')), findsNothing);
+        expect(find.byKey(const Key('btn_customer_approve_work')), findsOneWidget);
+        expect(find.byKey(const Key('btn_customer_reject_work')), findsOneWidget);
+
+        final optChk = tester.widget<Checkbox>(
+          find.byKey(const Key('chk_optional_item_item-opt-1')),
+        );
+        expect(optChk.onChanged, isNotNull);
+        expect(optChk.value, isTrue);
+
+        // Toggle optional item off
+        await tester.tap(find.byKey(const Key('chk_optional_item_item-opt-1')));
+        await tester.pumpAndSettle();
+        final optChkAfter = tester.widget<Checkbox>(
+          find.byKey(const Key('chk_optional_item_item-opt-1')),
+        );
+        expect(optChkAfter.value, isFalse);
+      },
+    );
+
+    testWidgets(
+      'draft status shows ESTIMATE BEING PREPARED banner, locks optional switches, and hides Approve/Decline buttons',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        await tester.pumpWidget(
+          buildCustomerApprovalScreen(
+            estimateOverride: sampleEstimate.copyWith(status: EstimateStatus.draft),
+            itemsOverride: optionalItems,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('banner_estimate_draft')), findsOneWidget);
+        expect(find.text('ESTIMATE BEING PREPARED'), findsOneWidget);
+        expect(find.byKey(const Key('btn_customer_approve_work')), findsNothing);
+        expect(find.byKey(const Key('btn_customer_reject_work')), findsNothing);
+
+        final optChk = tester.widget<Checkbox>(
+          find.byKey(const Key('chk_optional_item_item-opt-1')),
+        );
+        expect(optChk.onChanged, isNull);
+      },
+    );
+
+    for (final decidedStatus in const [
+      EstimateStatus.approved,
+      EstimateStatus.partiallyApproved,
+      EstimateStatus.rejected,
+      EstimateStatus.superseded,
+    ]) {
+      testWidgets(
+        'decided status (${decidedStatus.name}) shows banner_estimate_decided + BACK TO REPAIR TRACKER, locks optional switches, and hides Approve/Decline buttons',
+        (tester) async {
+          tester.view.physicalSize = const Size(375, 812);
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetPhysicalSize);
+
+          await tester.pumpWidget(
+            buildCustomerApprovalScreen(
+              estimateOverride: sampleEstimate.copyWith(status: decidedStatus),
+              itemsOverride: optionalItems,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byKey(const Key('banner_estimate_decided')), findsOneWidget);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('banner_estimate_decided')),
+              matching: find.text(decidedStatus.displayName.toUpperCase()),
+            ),
+            findsOneWidget,
+          );
+          final trackerBtn = find.byKey(
+            const Key('btn_back_to_repair_tracker'),
+          );
+          expect(trackerBtn, findsOneWidget);
+          expect(find.text('BACK TO REPAIR TRACKER'), findsOneWidget);
+          expect(tester.getSize(trackerBtn).height, greaterThanOrEqualTo(44));
+
+          expect(find.byKey(const Key('btn_customer_approve_work')), findsNothing);
+          expect(find.byKey(const Key('btn_customer_reject_work')), findsNothing);
+
+          final optChk = tester.widget<Checkbox>(
+            find.byKey(const Key('chk_optional_item_item-opt-1')),
+          );
+          expect(optChk.onChanged, isNull);
+        },
+      );
+    }
   });
 }

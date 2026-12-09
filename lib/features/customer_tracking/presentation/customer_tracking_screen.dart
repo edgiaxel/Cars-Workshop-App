@@ -177,6 +177,12 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                           _buildVehicleHeaderCard(context, isDark, textColor, subtextColor, borderColor),
                           const SizedBox(height: 16),
 
+                          if (_summary.status == 'estimate_approved' ||
+                              _summary.status == 'completed') ...[
+                            _buildStageGuidanceBanner(isDark, textColor, subtextColor),
+                            const SizedBox(height: 16),
+                          ],
+
                           // 2. 8-Stage Workshop Lifecycle Stepper
                           _buildLifecycleStepperCard(context, isDark, textColor, subtextColor, borderColor),
                           const SizedBox(height: 16),
@@ -187,7 +193,9 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                             const SizedBox(height: 16),
                           ],
 
-                          if (_summary.currentStageIndex == 3 || _summary.status == 'estimate_pending') ...[
+                          if (_summary.hasPendingEstimate ||
+                              _summary.currentStageIndex == 3 ||
+                              _summary.status == 'estimate_pending') ...[
                             _buildEstimateActionCard(context, isDark, textColor, subtextColor),
                             const SizedBox(height: 16),
                           ],
@@ -771,53 +779,150 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
     );
   }
 
+  Widget _buildStageGuidanceBanner(
+    bool isDark,
+    Color textColor,
+    Color subtextColor,
+  ) {
+    final isCompleted = _summary.status == 'completed';
+    final bannerColor = isCompleted
+        ? (isDark ? AppColors.successDark : AppColors.success)
+        : (isDark ? AppColors.infoDark : AppColors.info);
+    final title = isCompleted
+        ? 'QC Passed - Ready for Invoice & Vehicle Handover'
+        : 'Estimate Approved - Waiting for Workshop Dispatch';
+    final subtitle = isCompleted
+        ? 'Quality control inspection passed. Settle your invoice and prepare for vehicle handover.'
+        : 'Your repair authorization is recorded. Our workshop lead will assign a bay and mechanic shortly.';
+
+    return PitCard(
+      key: const Key('banner_tracking_stage_guidance'),
+      accentBorderLeft: bannerColor,
+      color: bannerColor.withValues(alpha: 0.1),
+      borderColor: bannerColor.withValues(alpha: 0.35),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isCompleted ? Icons.verified_outlined : Icons.schedule_send_outlined,
+            color: bannerColor,
+            size: 22,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTypography.labelLarge(
+                    color: textColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: AppTypography.bodySmall(color: subtextColor),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildEstimateActionCard(
     BuildContext context,
     bool isDark,
     Color textColor,
     Color subtextColor,
   ) {
+    final isSupplementary = _summary.pendingEstimateIsSupplementary;
+    final accentColor = isSupplementary ? AppColors.warning : AppColors.info;
+    final titleText = isSupplementary
+        ? 'Supplementary Estimate Awaiting Authorization'
+        : 'Diagnostic Estimate Awaiting Approval';
+    final subtitleText = isSupplementary
+        ? 'Additional work discovered during active repair requires your approval.'
+        : 'Review recommended labor operations and replacement parts.';
+
+    final actionButton = ElevatedButton(
+      key: const Key('btn_review_approve_estimate'),
+      onPressed: () {
+        final pendingEstId = _summary.pendingEstimateId;
+        if (pendingEstId != null && pendingEstId.isNotEmpty) {
+          context.go('${RoutePaths.customerEstimateApproval}?estimateId=$pendingEstId');
+        } else {
+          context.go('${RoutePaths.customerEstimateApproval}?orderId=${_summary.orderId}');
+        }
+      },
+      style: ElevatedButton.styleFrom(
+        backgroundColor: AppColors.accentRed,
+        foregroundColor: Colors.white,
+        minimumSize: const Size(0, 44),
+      ),
+      child: const Text('Review & Approve Estimate'),
+    );
+
     return PitCard(
+      key: const Key('card_estimate_action'),
       padding: const EdgeInsets.all(16),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.info.withValues(alpha: 0.12),
-              borderRadius: AppSpacing.roundedSmall,
-            ),
-            child: const Icon(Icons.assignment_turned_in_outlined, color: AppColors.info, size: 26),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      accentBorderLeft: accentColor,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 460;
+          final headerRow = Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: accentColor.withValues(alpha: 0.12),
+                  borderRadius: AppSpacing.roundedSmall,
+                ),
+                child: Icon(Icons.assignment_turned_in_outlined, color: accentColor, size: 26),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      titleText,
+                      style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitleText,
+                      style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+          if (isNarrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Diagnostic Estimate Awaiting Approval',
-                  style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  'Review recommended labor operations and replacement parts.',
-                  style: AppTypography.bodySmall(color: subtextColor),
-                ),
+                headerRow,
+                const SizedBox(height: 12),
+                actionButton,
               ],
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              context.go('${RoutePaths.customerEstimateApproval}?orderId=${_summary.orderId}');
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.accentRed,
-              foregroundColor: Colors.white,
-              minimumSize: const Size(0, 44),
-            ),
-            child: const Text('Review'),
-          ),
-        ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: headerRow),
+              const SizedBox(width: 12),
+              actionButton,
+            ],
+          );
+        },
       ),
     );
   }

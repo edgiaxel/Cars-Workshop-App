@@ -33,6 +33,20 @@ class VehicleOption {
   String get displayName => '$make $model ($year)';
 }
 
+class ActiveVehicleOrderInfo {
+  const ActiveVehicleOrderInfo({
+    required this.orderId,
+    required this.vehicleId,
+    required this.orderNumber,
+    required this.status,
+  });
+
+  final String orderId;
+  final String vehicleId;
+  final String orderNumber;
+  final String status;
+}
+
 /// Customer Book Service screen allowing customers to schedule workshop visits.
 class BookServiceScreen extends ConsumerStatefulWidget {
   const BookServiceScreen({
@@ -41,12 +55,14 @@ class BookServiceScreen extends ConsumerStatefulWidget {
     this.bookingRepository,
     this.initialVehicles,
     this.initialCustomerId,
+    this.initialActiveOrdersByVehicle,
   });
 
   final String? initialVehicleId;
   final BookingRepository? bookingRepository;
   final List<VehicleOption>? initialVehicles;
   final String? initialCustomerId;
+  final Map<String, ActiveVehicleOrderInfo>? initialActiveOrdersByVehicle;
 
   @override
   ConsumerState<BookServiceScreen> createState() => _BookServiceScreenState();
@@ -62,6 +78,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
 
   String? _customerId;
   List<VehicleOption> _vehicles = [];
+  Map<String, ActiveVehicleOrderInfo> _activeOrdersByVehicle = {};
   String? _selectedVehicleId;
 
   DateTime _selectedDate = DateTime.now().add(const Duration(days: 1));
@@ -90,6 +107,9 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     if (widget.initialVehicles != null) {
       _vehicles = List.from(widget.initialVehicles!);
       _customerId = widget.initialCustomerId;
+      _activeOrdersByVehicle = Map.from(
+        widget.initialActiveOrdersByVehicle ?? const {},
+      );
       if (_vehicles.isNotEmpty) {
         final hasInitial = widget.initialVehicleId != null &&
             _vehicles.any((v) => v.id == widget.initialVehicleId);
@@ -185,11 +205,34 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
         );
       }).toList();
 
+      final activeOrdersMap = <String, ActiveVehicleOrderInfo>{};
+      try {
+        final openOrders = await client
+            .from('service_orders')
+            .select('id, vehicle_id, order_number, status')
+            .eq('customer_id', _customerId!)
+            .not('status', 'in', '("completed","closed","cancelled")')
+            .order('created_at', ascending: false);
+        for (final row in (openOrders as List)) {
+          final map = row as Map<String, dynamic>;
+          final vid = map['vehicle_id'] as String?;
+          if (vid != null && vid.isNotEmpty && !activeOrdersMap.containsKey(vid)) {
+            activeOrdersMap[vid] = ActiveVehicleOrderInfo(
+              orderId: map['id'] as String? ?? '',
+              vehicleId: vid,
+              orderNumber: map['order_number'] as String? ?? 'Active Order',
+              status: map['status'] as String? ?? 'in_progress',
+            );
+          }
+        }
+      } catch (_) {}
+
       if (mounted) {
         final hasInitial = widget.initialVehicleId != null &&
             loaded.any((v) => v.id == widget.initialVehicleId);
         setState(() {
           _vehicles = loaded;
+          _activeOrdersByVehicle = activeOrdersMap;
           _selectedVehicleId = loaded.isEmpty
               ? null
               : (hasInitial ? widget.initialVehicleId : loaded.first.id);
@@ -227,6 +270,10 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
   }
 
   Future<void> _submitBooking() async {
+    if (_selectedVehicleId != null &&
+        _activeOrdersByVehicle.containsKey(_selectedVehicleId)) {
+      return;
+    }
     if (!_formKey.currentState!.validate()) return;
     if (_selectedVehicleId == null || _customerId == null) {
       setState(() {
@@ -332,6 +379,10 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     final textColor = isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
     final auth = ref.watch(authNotifierProvider);
     final userName = auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
+    final ActiveVehicleOrderInfo? activeOrder = _selectedVehicleId != null
+        ? _activeOrdersByVehicle[_selectedVehicleId]
+        : null;
+    final bool isVehicleBlocked = activeOrder != null;
 
     return ResponsiveRoleScaffold(
       roleTitle: 'Book Workshop Service',
@@ -450,6 +501,10 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
                       ],
                     ),
                   ),
+                  if (activeOrder != null) ...[
+                    const SizedBox(height: 16),
+                    _buildActiveOrderBlockBanner(context, isDark, textColor, activeOrder),
+                  ],
                   const SizedBox(height: 16),
 
                   PitCard(
@@ -606,7 +661,9 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
                     height: 52,
                     child: ElevatedButton.icon(
                       key: const Key('submit-booking-button'),
-                      onPressed: (_isSubmitting || _vehicles.isEmpty) ? null : _submitBooking,
+                      onPressed: (_isSubmitting || _vehicles.isEmpty || isVehicleBlocked)
+                          ? null
+                          : _submitBooking,
                       icon: _isSubmitting
                           ? const SizedBox(
                               width: 20,
@@ -625,6 +682,65 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildActiveOrderBlockBanner(
+    BuildContext context,
+    bool isDark,
+    Color textColor,
+    ActiveVehicleOrderInfo activeOrder,
+  ) {
+    final warningColor = isDark ? AppColors.warningDark : AppColors.warning;
+    final formattedStatus = activeOrder.status.replaceAll('_', ' ').toUpperCase();
+    return PitCard(
+      key: const Key('banner_active_order_block'),
+      accentBorderLeft: warningColor,
+      color: warningColor.withValues(alpha: 0.12),
+      borderColor: warningColor.withValues(alpha: 0.4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.car_repair_outlined, color: warningColor, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'ACTIVE SERVICE ORDER IN PROGRESS',
+                      style: AppTypography.labelLarge(
+                        color: warningColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'This vehicle already has an active service order (${activeOrder.orderNumber} - $formattedStatus). Please track the current service instead of creating a duplicate booking.',
+                      style: AppTypography.bodySmall(color: textColor),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton.icon(
+            key: const Key('btn_track_active_service'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.accentRed,
+              foregroundColor: Colors.white,
+              minimumSize: const Size(0, 44),
+            ),
+            onPressed: () => context.go(RoutePaths.customerTracking),
+            icon: const Icon(Icons.timeline, size: 18),
+            label: const Text('TRACK ACTIVE SERVICE'),
+          ),
+        ],
       ),
     );
   }
