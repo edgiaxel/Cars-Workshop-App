@@ -22,6 +22,28 @@ Do not record planned functionality as completed.
 
 ---
 
+# [1.9.0-m10] - 2026-12-09
+
+### Added
+- **Live Top-Popup Notifications & Complete Lifecycle Route Coverage (`lib/features/notifications/`):**
+  - Added `REPLICA IDENTITY FULL` on `public.notifications`, `trg_notify_booking_events` trigger covering booking creation/approval/cancellation/check-in, and deep-link `metadata.route` payloads across workflow RPCs (`supabase/migrations/20261209100000_m10_realtime_notifications_and_dynamic_templates.sql`).
+  - Added strict `user_id` scoping + `subscribeToInserts` in `NotificationRepository`, FIFO 2-banner popup queue + `realtimeEventVersion` reactive refresh counter in `NotificationsNotifier`, `RealtimeNotificationOverlay` top floating toast banner with tap-to-navigate (`appRouter.go`) + reduced motion + 44px+ dismiss target, and `notification_route_resolver.dart` + `notification_presentation.dart`.
+  - Wired `realtimeEventVersion` silent auto-refresh listeners across Admin (`AdminOverviewScreen`, `AdminWorkshopFloorScreen`, `AdminBookingsScreen`, `AdminInspectionReviewScreen`, `AdminQcScreen`, `AdminInvoicesScreen`, `AdminServiceCatalogScreen`), Mechanic (`MechanicHomeScreen`, `OperationWorkspaceScreen`), and Customer (`CustomerTrackingScreen`, `CustomerInvoicesScreen`) screens.
+- **Dynamic Service Templates, Packages & Custom Workflows (`lib/features/service_templates/`, Admin, Mechanic, Customer):**
+  - Added `public.service_templates` catalog with 11 seeded templates/packages (`TPL-OIL`, `TPL-BRAKE`, `TPL-TIRE`, `TPL-GEN-PART`, `TPL-MAINT`, `TPL-CLEANUP`, `PKG-TUNEUP`, `PKG-FULL-BRAKE`, `PKG-4-TIRES`, `PKG-ENGINE-SWAP`, `TPL-FULL-INSPECT`) and RPCs `upsert_service_template`, `toggle_service_template_active`, `update_inspection_checklist_schema`, and `add_qc_checklist_item`.
+  - Added `AdminServiceCatalogScreen` (`/admin/service-catalog`) for creating, editing, and toggling active service templates and packages.
+  - Added dynamic template/package selection in `CustomerIntakeModal`, `BookServiceScreen`, `AdminBookingsScreen`, 1-click template defaults in `AdminEstimateBuilderScreen` & `DispatchOperationsModal`, scoped `InspectionWorkspaceScreen` (`MARK ALL N ITEMS GOOD` + `Customize Checklist` modal for runtime template switching/merging and `+ Add Custom Check`), and dynamic scoped `AdminQcScreen` (`PASS ALL N CHECKS` + `+ Custom QC Check`).
+
+### Fixed
+- Fixed horizontal overflow of bay badge + booking/template pills on narrow mobile cards in `AdminQcScreen` queue items (`Flexible` + spacer).
+
+### Verification
+- `flutter analyze --no-pub --no-fatal-infos`: 0 errors/warnings (exit code `0`).
+- `flutter test --no-pub -r compact`: `349/349` tests passed (`00:49 +349: All tests passed!`).
+- Live Playwright E2E (`test_e2e/m10_notifications_and_templates_e2e_test.js`): `3/3` M10 E2E flows passing against `http://127.0.0.1:3000` + live Supabase PostgreSQL/Realtime (`0` console/page errors, `0` horizontal overflows across `320/375/768/1280` x `light/dark`).
+
+---
+
 # [1.8.0-m9] — 2026-12-09
 
 ### Added

@@ -59,7 +59,7 @@ flutter build apk --debug
 
 # 5. Playwright CLI Localhost Web E2E Verification
 
-For milestone validation, the orchestrator verifies end-to-end user workflows against a running localhost Flutter Web build using Playwright and automated node scripts (`test_e2e/m7_playwright_test.js` for M7 responsive/recovery matrix, `test_e2e/m8_full_e2e_test.js` for M8 full 3-role lifecycle E2E, and `test_e2e/m9_final_verification_e2e_test.js` for M9 final guard & 3-role E2E verification):
+For milestone validation, the orchestrator verifies end-to-end user workflows against a running localhost Flutter Web build using Playwright and automated node scripts (`test_e2e/m7_playwright_test.js` for M7 responsive/recovery matrix, `test_e2e/m8_full_e2e_test.js` for M8 full 3-role lifecycle E2E, `test_e2e/m9_final_verification_e2e_test.js` for M9 final guard & 3-role E2E verification, and `test_e2e/m10_notifications_and_templates_e2e_test.js` for M10 realtime top-popup notifications & dynamic service templates/packages):
 
 ### 5.1 Local Server Startup
 ```bash
@@ -131,3 +131,15 @@ Verified across 4 concurrent Chromium sessions (`Admin`, `Mechanic 1`, `Mechanic
 7. **Flow 7 (Admin Floor Coordination & Part Issuance):** Admin `ASSIGN HELPER` (`Sergio Perez`) -> Mech 2 queue visibility -> `MARK RESOLVED` -> Finding `MARK REVIEWED` -> `OPEN REVIEW / ESTIMATE` -> `CREATE SUPPLEMENTARY ESTIMATE` -> Part Requests `ISSUE 3`.
 8. **Flow 8 (Supplementary Dispatch, Bounded Usage & Completion Lock):** Customer supplementary approval -> Admin `DISPATCH SUPPLEMENTARY` -> Mechanic `RECORD USAGE` (`2 consumed, 1 returned`) + `'No unrecorded issued parts'` guard -> checklist completion + `COMPLETE WORK` locking workspace cleanly.
 9. **Flow 9 (Usage Ledger, QC Finality, Billing, Handover & 375px Audit):** Admin `RECORDED PART USAGE & RETURNS` ledger -> QC `PASS ALL 5 CHECKS` & `PASS QUALITY CONTROL` -> Invoice generation -> Customer QRIS `CONFIRM PAYMENT` & export preview close -> Vehicle Handover (`Verify All` + `COMPLETE HANDOVER & FINISH SERVICE`) -> Customer `COMPLETED SERVICE HISTORY` -> 375px viewport audit across Admin, Mechanic, and Customer portals.
+
+---
+
+### 5.6 M10 Realtime Notifications & Dynamic Service Templates E2E Suite
+```bash
+NODE_PATH=/usr/lib/node_modules node test_e2e/m10_notifications_and_templates_e2e_test.js
+```
+
+Verified across concurrent Chromium sessions (`Admin`, `Mechanic 1`, `Customer`) against localhost `build/web` + live Supabase PostgreSQL/Realtime (`3/3 flows PASSED`, `0` uncaught JS/console errors, `0` horizontal overflow across `320px`, `375px`, `768px`, and `1280px` in both `light` and `dark` themes, `349/349` unit/widget tests passing):
+1. **Flow 1 (Live Top-Popup Notifications & Scoped 3-Check Oil Change Lifecycle):** Customer submits `Oil Change Service` (`TPL-OIL`) booking -> Admin receives live top popup & taps to confirm (`AdminBookingsScreen`) -> Customer receives booking confirmation top popup -> Admin checks in `SO-202612-0024` -> Mechanic receives live top popup, verifies scoped 3-item checklist + `MARK ALL 3 ITEMS GOOD`, and submits -> Admin applies 1-click estimate defaults & publishes -> Customer receives estimate top popup & approves -> Admin dispatches -> Mechanic completes -> Admin runs dynamic scoped QC (`PASS ALL 3 CHECKS`), generates invoice -> Customer receives payment top popup & settles QRIS -> Admin completes handover (`Bay 02` released) -> Customer receives handover completion popup.
+2. **Flow 2 (Dynamic Catalog CRUD, 4-Tire Package & Runtime Custom Checklist Persistence):** Admin creates `TPL-M10-938666` on `/admin/service-catalog`, toggles active state, creates `4-Tire Replacement Package` (`PKG-4-TIRES`) intake `SO-202612-0025`, and Mechanic adds `Hub Torque Check 938666` via `Customize Checklist` -> verified persisted across browser reload -> cleanup cancels test orders and removes temporary template cleanly.
+3. **Flow 3 (Responsive Mobile/Tablet/Desktop & Dark/Light Matrix):** Verifies zero horizontal scroll overflow (`scrollWidth <= innerWidth`) across `320px`, `375px`, `768px`, and `1280px` viewports in both Light and Dark themes on `/admin/service-catalog`, `/admin/qc`, `/mechanic`, and `/customer/book`.

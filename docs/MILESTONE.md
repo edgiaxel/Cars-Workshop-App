@@ -1,18 +1,16 @@
 # Milestones — PitMate
 
-> **Current milestone:** M4 Inventory & Cost Management — Complete  
-> **Overall status:** M0-M4 Complete (137/137 tests passing, Playwright E2E verified), M5 Next  
-> **Version:** 2.4  
-> **Last updated:** 2026-11-23  
+> **Current milestone:** M10 Realtime Top-Popup Notifications & Dynamic Service Templates - Complete  
+> **Overall status:** M0-M10 Complete (349/349 unit/widget tests passing, 19/19 DB migrations synced, Web release built, live 3-role Playwright E2E verified)  
+> **Version:** 2.9  
+> **Last updated:** 2026-12-09  
 > **Deadline:** To be confirmed
 
 ---
 **Important:** Dont replace these, this is my template prompt.
 
 ```
-[antislop](slashCommand;antislop) [antislop-ui](slashCommand;antislop-ui) [antislop-code](slashCommand;antislop-code) [antislop-human](slashCommand;antislop-human) [antislop-layoutmobile](slashCommand;antislop-layoutmobile)
-
-[caveman](slashCommand;caveman)[ultracave](slashCommand;ultracave) be brief, use less token.
+$antislop $antislop-layoutmobile $antislop-ui $antislop-human 
 
 Read `docs/` (PRD, architecture, latest milestone handoff/changelog) and inspect existing project code before acting.
 
@@ -64,11 +62,12 @@ Customers, mechanics and administrators use one integrated application with role
 - M7 Integration & Release: Complete (216/216 tests passing, 320px–1280px Playwright E2E verified).
 - M8 Printable Invoice Export, Lifecycle Hardening & Full E2E Audit: Complete (266/266 tests passing, 19/19 concurrent 3-role Playwright E2E flows passing against live Supabase, Web & Android APK built).
 - M9 Final Verification Pass, Lifecycle State Guards & Floor Operations Parity: Complete (298/298 unit/widget tests passing, 9/9 concurrent 3-role guard E2E flows passing against live Supabase, Web release built, 18/18 migrations synced).
-- Next: Production deployment sign-off / stakeholder review.
+- M10 Realtime Top-Popup Notifications & Dynamic Service Templates: Complete (349/349 unit/widget tests passing, 3/3 live 3-role Realtime/Template Playwright E2E flows passing across 320/375/768/1280px light/dark matrix, Web release built, 19/19 migrations synced).
+- Next: Production deployment sign-off / stakeholder review (or M11 feature expansion).
 
 ## Next action
 
-Review M9 deliverables and `docs/HANDOFF_M9.md` for production sign-off.
+Review M10 deliverables and `docs/HANDOFF_M10.md` for production sign-off.
 
 ## Related documents
 
@@ -77,8 +76,10 @@ Review M9 deliverables and `docs/HANDOFF_M9.md` for production sign-off.
 - `ARCHITECTURE.md`
 - `DATABASE_SCHEMA.md`
 - `TESTING.md`
+- `UI_CONTRACT.md`
 - `HANDOFF_M8.md`
 - `HANDOFF_M9.md`
+- `HANDOFF_M10.md`
 
 ---
 
@@ -1019,14 +1020,9 @@ A clean Flutter project that can communicate with the new Supabase environment a
 
 # 5. Next Actions
 
-1. Review and approve `ARCHITECTURE.md`.
-2. Save the three Part 3 documents into the project.
-3. Create the new project repository.
-4. Create or confirm the new Supabase development environment.
-5. Establish `AGENTS.md` and Antigravity agent rules.
-6. Execute technical spikes for RLS, Realtime and inventory transactions.
-7. Complete the detailed database schema.
-8. Begin M0 implementation.
+1. Review M10 deliverables and `docs/HANDOFF_M10.md`.
+2. Verify live production/staging Supabase backup and deployment checklist before release.
+3. Keep `docs/UI_CONTRACT.md` and canonical documents synced for any future M11 work.
 
 ---
 
@@ -1055,6 +1051,7 @@ A clean Flutter project that can communicate with the new Supabase environment a
 | 2026-11-20 | Three-stage seed strategy established |
 | 2026-12-02 | Milestone M8 completed and verified across 266 unit/widget tests, 19-flow 3-role Playwright E2E, Web release & Android debug APK builds |
 | 2026-12-09 | Milestone M9 completed and verified across 18/18 PostgreSQL migrations, 298/298 unit/widget tests, Web release build, and 9/9 live 3-role lifecycle-guard Playwright E2E flows |
+| 2026-12-09 | Milestone M10 completed and verified across 19/19 PostgreSQL migrations, 349/349 unit/widget tests, Web release build, and 3/3 live 3-role Realtime Notification & Dynamic Service Template Playwright E2E flows |
 
 ---
 

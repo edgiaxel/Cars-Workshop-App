@@ -1324,6 +1324,21 @@ Official Supabase documentation:
 
 ---
 
+# 17. Milestone M10 Realtime Popup Bus & Dynamic Template Architecture
+
+Milestone M10 extends the shared Flutter + Supabase client architecture without altering core Riverpod or GoRouter patterns:
+
+- **Realtime Notification Bus (`lib/features/notifications/`):**
+  - `NotificationRepository.subscribeToInserts(userId)` binds a Supabase Postgres Changes `INSERT` stream filtered to the authenticated `user_id` (supported by `REPLICA IDENTITY FULL` on `public.notifications`).
+  - `NotificationsNotifier` tracks seen notification IDs to prevent duplicate popups across foreground polls/reconnects, maintains a capped 2-item FIFO popup queue, exposes `dismissPopup(id)`, and increments `realtimeEventVersion`.
+  - Feature screens across Admin, Mechanic, and Customer portals listen to `notificationsNotifierProvider.select((s) => s.realtimeEventVersion)` with `ref.listenManual` / `ref.listen` to silently refresh active operational lists without disrupting scroll position or modals.
+  - `RealtimeNotificationOverlay` wraps the router child inside `PitMateApp` (`lib/main.dart`) and resolves deep links safely via `notification_route_resolver.dart` + `appRouter.go(...)`.
+- **Dynamic Service Templates & Runtime Schema Persistence (`lib/features/service_templates/`):**
+  - `ServiceTemplateModel` + `ServiceTemplateRepository` provide typed CRUD, active toggle, checklist schema updates (`update_inspection_checklist_schema`), and custom QC additions (`add_qc_checklist_item`).
+  - Selected template/package links (`bookings.service_template_id`, `service_orders.service_template_id`, `service_orders.workflow_mode` CHECK `'scoped' | 'full' | 'custom'`) and per-order inspection snapshots (`inspections.template_id`, `inspections.template_name`, `inspections.checklist_schema`) are backed by `public.service_templates` JSONB blueprints (`inspection_items`, `default_estimate_items`, `default_operations`, `default_qc_items`) so active work stays stable even if catalog defaults are edited later.
+
+---
+
 # Architecture Handoff
 
 Architecture status: Proposed.

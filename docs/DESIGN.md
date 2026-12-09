@@ -1043,6 +1043,7 @@ Prototype status: Not started.
 | UI-A10 | F-009, F-016 |
 | UI-A11 | F-011, F-012 |
 | UI-A13 | F-011 |
+| UI-A14 | F-023 |
 | UI-M01 | F-009, F-017 |
 | UI-M02 | F-008, F-009 |
 | UI-M03 | F-005 |
@@ -1054,6 +1055,14 @@ Prototype status: Not started.
 | UI-C08 | F-006, F-007 |
 | UI-C09 | F-015 |
 | UI-C10 | F-002, F-015, F-018 |
+
+---
+
+## 10.1 Milestone M10 Additions (UI-A14, Top Notification Popup & Dynamic Scoped Workflows)
+
+- **Global Top Notification Overlay (`RealtimeNotificationOverlay`):** Floating top card overlaid safely above active screens across all 3 portals (`Admin`, `Mechanic`, `Customer`) via `MaterialApp.router` builder, constrained to max width `440px`, capped at 2 concurrent banners (FIFO), showing semantic category icon, title, concise body, interactive tap-to-navigate via `appRouter.go`, 6-second auto-dismiss, and a `>=44x44px` dismiss button. Honors `MediaQuery.disableAnimations`.
+- **Admin Service Catalog (`UI-A14` at `/admin/service-catalog`):** Added under the `INSIGHTS & CATALOG` section in `RoleNavigation` (index `13`) with mobile-friendly card grid, category filters (`All`, `Templates`, `Packages`), active toggle switch, and create/edit template modal configuring checklist items, default labor tasks, default QC items, estimated duration, and price.
+- **Scoped Inspection & QC Flows:** `InspectionWorkspaceScreen` renders dynamically sized checklists (`3` checks for Oil Change, `6` for 4-Tire Replacement, `5` fallback if un-templated), a dynamic `"MARK ALL N ITEMS GOOD"` action, and a `"Customize Checklist"` modal for template switching/merging or adding custom checks. `AdminQcScreen` renders dynamic `"PASS ALL N CHECKS"` and `"+ Custom QC Check"` actions cleanly within `320px`+ mobile card constraints.
 
 ---
 

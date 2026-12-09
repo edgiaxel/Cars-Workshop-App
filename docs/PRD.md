@@ -656,6 +656,24 @@ Completed operations undergo final verification.
 - [x] Customer signup and login self-heal missing `public.customers` records; Admin can edit customers, add customer vehicles, and manually schedule bookings for existing customers.
 - [x] Multi-mechanic dispatch (`Lead` + `Helper` + per-task), persistent task checklists across Start/Pause/Resume/Complete, follow-up inspections (`create_additional_inspection`), handover completion with history + automatic reminders, WIB daily/monthly completed order reports, and Customer completed service history are verified end-to-end.
 
+## F-023 - Realtime Top-Popup Notifications, Complete Action Coverage & Dynamic Service Templates (Milestone M10)
+
+### Description
+Upgrade operational awareness and workshop workflow efficiency across Admin, Mechanic, and Customer portals with live top-floating notification banners across all key lifecycle actions plus scoped dynamic service templates, packages, and runtime custom checklists.
+
+### Core Requirements
+- Subscribe to authenticated user notification inserts via Supabase Realtime (`REPLICA IDENTITY FULL` on `public.notifications`) and display a non-blocking top-floating toast banner (`RealtimeNotificationOverlay`) with icon, role accent, deep-link tap navigation (`metadata.route`), 6-second auto-dismiss timer, FIFO queue cap of 2 visible banners, `>=44px` close hit target, and reduced-motion accessibility support.
+- Emit persistent + realtime notifications with deep-link routes across bookings (`trg_notify_booking_events` on insert/confirm/cancel/check-in), inspections, estimates/authorizations, dispatch, assistance, additional findings, part requests, QC pass/rework, invoices/payments, handover completion, and maintenance reminders.
+- Broadcast a reactive `realtimeEventVersion` signal so active Admin, Mechanic, and Customer screens refresh operational queues silently when matching notification events arrive.
+- Replace fixed 5-category checklists with data-driven `public.service_templates` (individual scoped jobs such as `TPL-OIL`, `TPL-BRAKE`, `TPL-TIRE`, `TPL-GEN-PART`, `TPL-MAINT`, `TPL-CLEANUP`, bundled packages such as `PKG-TUNEUP`, `PKG-FULL-BRAKE`, `PKG-4-TIRES`, `PKG-ENGINE-SWAP`, and comprehensive `TPL-FULL-INSPECT`).
+- Provide Admin CRUD + active toggling at `/admin/service-catalog` (`AdminServiceCatalogScreen`), template/package selectors during intake (`CustomerIntakeModal`), customer booking (`BookServiceScreen`), and booking queue (`AdminBookingsScreen`), 1-click template defaults in `AdminEstimateBuilderScreen` and `DispatchOperationsModal`, runtime `Customize Checklist` (`Switch/Merge` template + `+ Add Custom Check` + item expand/remove) inside `InspectionWorkspaceScreen`, and dynamic scoped QC checks + `+ Custom QC Check` in `AdminQcScreen`.
+
+### Acceptance Criteria
+- [x] Every major workshop action triggers persistent DB notifications with `metadata.route` and pops automatically from the top across connected Admin, Mechanic, and Customer sessions.
+- [x] Tapping a top-popup banner navigates to the target screen route cleanly and marks/syncs unread state cleanly.
+- [x] Scoped templates (e.g. 3-check Oil Change) and multi-job packages (e.g. 6-check 4-Tire Replacement) flow end-to-end from selection -> intake -> mechanic inspection -> estimate -> dispatch -> dynamic QC -> handover without forcing unrelated checks.
+- [x] Admin and Mechanic can switch/merge templates or add custom runtime checklist/QC items (`update_inspection_checklist_schema`, `add_qc_checklist_item`) with persistence across page reloads.
+
 ---
 
 # 7. Functional Requirements
@@ -682,6 +700,8 @@ Completed operations undergo final verification.
 | FR-018 | The system shall maintain audit histories for critical actions. |
 | FR-019 | The system shall preserve closed and cancelled service records. |
 | FR-020 | The system shall prevent invalid workflow transitions server-side. |
+| FR-021 | The system shall support scoped service templates, multi-job service packages, and runtime custom inspection/QC checklists. |
+| FR-022 | The system shall deliver live top-popup notifications with deep-link route navigation and silent screen synchronization across roles. |
 
 ---
 

@@ -834,10 +834,16 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
-                                  Text(
-                                    order.assignedBay ?? 'Bay --',
-                                    style: AppTypography.bodySmall(
-                                      color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    child: Text(
+                                      order.assignedBay ?? 'Bay --',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.end,
+                                      style: AppTypography.bodySmall(
+                                        color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+                                      ),
                                     ),
                                   ),
                                 ],

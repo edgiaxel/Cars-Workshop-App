@@ -1032,3 +1032,28 @@ Synchronized across 18 total migrations (`20261122000000`–`20261209000000`).
    - Blocks assistance requests, additional findings, part requests, and usage entries on completed tasks or inactive/closed orders.
    - Validates helper profiles on `resolve_task_assistance` (`accepted` / `resolved`), allowed triage statuses on `update_additional_finding_status` (`reported` / `reviewed` / `estimated` / `resolved` / `dismissed`), terminal status locks + stock bounds on `fulfill_part_request` / `reject_part_request`, and issued-minus-recorded caps + reserved/on-hand checks on `consume_and_return_parts`.
 6. **Customer Tracking (`public.get_customer_service_tracking`):** Adds `has_pending_estimate`, `pending_estimate_id`, and `pending_estimate_is_supplementary` so mid-repair supplementary estimates are surfaced alongside primary estimates.
+
+---
+
+# 11. Milestone M10: Realtime Notification Triggers & Service Templates Catalog
+
+Applied in:
+- `supabase/migrations/20261209100000_m10_realtime_notifications_and_dynamic_templates.sql`
+
+Synchronized across 19 total migrations (`20261122000000` through `20261209100000`).
+
+## 11.1 Realtime Notification Coverage & Deep-Link Metadata
+
+1. **Table Replication & Helpers:** Enables `REPLICA IDENTITY FULL` on `public.notifications` and ensures `notifications` is published in `supabase_realtime` so authenticated clients receive live filtered `INSERT` events. Adds `public._format_idr_cents` and `public._notify_mechanics` helper functions.
+2. **Booking Trigger (`public.fn_notify_booking_events()` & `public.trg_notify_booking_events`):** Automatically notifies admins and customers with `metadata.route` payloads on booking creation, confirmation/verification, cancellation, and physical check-in.
+3. **Lifecycle RPC Deep-Link Enrichment:** Updates workflow RPCs so every emitted notification carries structured `metadata.route` deep links.
+
+## 11.2 Dynamic Service Templates, Packages & Runtime Checklists
+
+1. **`public.service_templates` Table:** Stores reusable `template` and `package` definitions (`id`, `code` unique, `name`, `template_kind` CHECK `'template' | 'package'`, `category`, `description`, `estimated_duration_minutes`, `base_labor_price_cents`, `inspection_items` jsonb, `default_estimate_items` jsonb, `default_operations` jsonb, `default_qc_items` jsonb, `is_active`, `is_system`, `sort_order`, `created_by`, `created_at`, `updated_at`). Seeded idempotently with 11 items (`TPL-OIL`, `TPL-BRAKE`, `TPL-TIRE`, `TPL-GEN-PART`, `TPL-MAINT`, `TPL-CLEANUP`, `PKG-TUNEUP`, `PKG-FULL-BRAKE`, `PKG-4-TIRES`, `PKG-ENGINE-SWAP`, `TPL-FULL-INSPECT`).
+2. **Additive Reference & Snapshot Columns:** Adds `public.bookings` (`service_template_id`), `public.service_orders` (`service_template_id`, `workflow_mode` CHECK `'scoped' | 'full' | 'custom'`), and `public.inspections` (`template_id`, `template_name`, `checklist_schema`).
+3. **Transactional & Security-Definer RPCs:**
+   - `public.upsert_service_template(...)` & `public.toggle_service_template_active(...)`: Admin-only catalog management.
+   - `public.update_inspection_checklist_schema(...)`: Allows Admin or assigned Mechanic to dynamically switch/merge templates or add/remove custom checklist items while preserving existing ratings.
+   - `public.add_qc_checklist_item(...)`: Allows Admin to append custom QC checklist items at runtime before final QC sign-off.
+   - Updated lifecycle RPCs (`create_service_order_intake`, `create_additional_inspection`, `assign_inspection_mechanic`, `claim_inspection`, `submit_inspection`, `publish_estimate_to_customer`, `authorize_estimate_items`, `dispatch_order_operations`, `start_task_operation`, `pause_task_operation`, `resume_task_operation`, `complete_task_operation`, `request_task_assistance`, `resolve_task_assistance`, `report_additional_finding`, `update_additional_finding_status`, `request_part_for_task`, `fulfill_part_request`, `reject_part_request`, `consume_and_return_parts`, `adjust_stock`, `submit_order_for_qc`, `record_qc_result`, `return_to_repair_from_qc`, `generate_service_order_invoice`, `record_invoice_payment`, `record_invoice_refund`, `mark_mechanic_earning_paid`, `record_vehicle_handover`, `process_due_reminders`, `create_maintenance_reminder`, `get_customer_service_tracking`).
