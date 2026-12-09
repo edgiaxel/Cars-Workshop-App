@@ -12,6 +12,7 @@ import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
 import 'package:pitmate/features/mechanic/presentation/inspection_workspace_screen.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
 import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class FakeAuthNotifier extends AuthNotifier {
@@ -91,9 +92,18 @@ class FakeInspectionRepository implements IInspectionRepository {
 
   @override
   Future<Result<InspectionFinding>> saveFinding(InspectionFinding finding) async {
-    findings.removeWhere((f) => f.id == finding.id || (f.category == finding.category && f.itemName == finding.itemName));
-    findings.add(finding);
-    return Result.success(finding);
+    findings.removeWhere(
+      (f) =>
+          (finding.id.isNotEmpty && f.id == finding.id) ||
+          (f.inspectionId == finding.inspectionId &&
+              f.category == finding.category &&
+              f.itemName == finding.itemName),
+    );
+    final persisted = finding.id.isEmpty
+        ? finding.copyWith(id: 'finding-${findings.length + 1}')
+        : finding;
+    findings.add(persisted);
+    return Result.success(persisted);
   }
 
   @override
@@ -176,6 +186,11 @@ class FakeInspectionRepository implements IInspectionRepository {
     return Result.success(inspectionsList);
   }
 
+  int updateSchemaCalls = 0;
+  List<InspectionCheckItem>? lastUpdatedSchema;
+  String? lastUpdatedTemplateId;
+  String? lastUpdatedTemplateName;
+
   @override
   Future<Result<InspectionModel>> updateChecklistSchema({
     required String inspectionId,
@@ -183,6 +198,10 @@ class FakeInspectionRepository implements IInspectionRepository {
     String? templateId,
     String? templateName,
   }) async {
+    updateSchemaCalls++;
+    lastUpdatedSchema = List.of(checklistSchema);
+    lastUpdatedTemplateId = templateId;
+    lastUpdatedTemplateName = templateName;
     final base = inspectionsById[inspectionId] ??
         initialInspection ??
         InspectionModel(
@@ -202,9 +221,129 @@ class FakeInspectionRepository implements IInspectionRepository {
   }
 }
 
+class FakeServiceTemplateRepository implements IServiceTemplateRepository {
+  FakeServiceTemplateRepository([List<ServiceTemplateModel>? templates])
+      : _templates = templates ?? _defaultTemplates;
+
+  final List<ServiceTemplateModel> _templates;
+
+  static final List<ServiceTemplateModel> _defaultTemplates = [
+    ServiceTemplateModel(
+      id: 'tpl-oil',
+      code: 'TPL-OIL',
+      name: 'Oil Change Service',
+      templateKind: TemplateKind.template,
+      category: 'oil',
+      estimatedDurationMinutes: 30,
+      baseLaborPriceCents: 15000000,
+      inspectionItems: const [
+        InspectionCheckItem(category: 'Oil & Engine', itemName: 'Engine Oil'),
+        InspectionCheckItem(category: 'Oil & Engine', itemName: 'Oil Filter'),
+        InspectionCheckItem(
+          category: 'Oil & Engine',
+          itemName: 'Drain Plug & Leak Check',
+        ),
+      ],
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 1),
+    ),
+    ServiceTemplateModel(
+      id: 'tpl-brake',
+      code: 'TPL-BRAKE',
+      name: 'Brake Service',
+      templateKind: TemplateKind.template,
+      category: 'brakes',
+      estimatedDurationMinutes: 45,
+      baseLaborPriceCents: 20000000,
+      inspectionItems: const [
+        InspectionCheckItem(category: 'Brakes', itemName: 'Front Brake Pads'),
+        InspectionCheckItem(category: 'Brakes', itemName: 'Brake Fluid'),
+      ],
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 1),
+    ),
+    ServiceTemplateModel(
+      id: 'pkg-tune',
+      code: 'PKG-TUNEUP',
+      name: 'Full Tune-Up Package',
+      templateKind: TemplateKind.package,
+      category: 'tune_up',
+      estimatedDurationMinutes: 90,
+      baseLaborPriceCents: 45000000,
+      inspectionItems: const [
+        InspectionCheckItem(
+          category: 'Powertrain & Ignition',
+          itemName: 'Engine Oil',
+        ),
+        InspectionCheckItem(
+          category: 'Powertrain & Ignition',
+          itemName: 'Spark Plugs',
+        ),
+        InspectionCheckItem(
+          category: 'Powertrain & Ignition',
+          itemName: 'Air Filter',
+        ),
+        InspectionCheckItem(
+          category: 'Powertrain & Ignition',
+          itemName: 'Throttle Body & Idle',
+        ),
+        InspectionCheckItem(
+          category: 'Powertrain & Ignition',
+          itemName: 'Battery Health',
+        ),
+      ],
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 1),
+    ),
+  ];
+
+  @override
+  Future<Result<List<ServiceTemplateModel>>> fetchTemplates({
+    bool activeOnly = true,
+  }) async {
+    return Result.success(
+      activeOnly ? _templates.where((t) => t.isActive).toList() : _templates,
+    );
+  }
+
+  @override
+  Future<Result<ServiceTemplateModel?>> fetchTemplateById(String id) async {
+    return Result.success(_templates.where((t) => t.id == id).firstOrNull);
+  }
+
+  @override
+  Future<Result<ServiceTemplateModel>> upsertTemplate({
+    String? id,
+    String? code,
+    required String name,
+    TemplateKind templateKind = TemplateKind.template,
+    String category = 'general',
+    String? description,
+    int estimatedDurationMinutes = 60,
+    int baseLaborPriceCents = 0,
+    required List<InspectionCheckItem> inspectionItems,
+    List<TemplateEstimateLine> defaultEstimateItems = const [],
+    List<TemplateOperationBlueprint> defaultOperations = const [],
+    List<TemplateQcItem> defaultQcItems = const [],
+    bool isActive = true,
+    int sortOrder = 100,
+  }) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<Result<ServiceTemplateModel>> toggleActive({
+    required String templateId,
+    required bool isActive,
+  }) {
+    throw UnimplementedError();
+  }
+}
+
 void main() {
   Widget buildScreen(
     FakeInspectionRepository repo, {
+    IServiceTemplateRepository? templateRepository,
     String? serviceOrderId = 'SO-2026-0143',
     String? inspectionId,
     String? mechanicIdOverride = 'mech-1',
@@ -221,6 +360,7 @@ void main() {
           serviceOrderId: serviceOrderId,
           inspectionId: inspectionId,
           repository: repo,
+          templateRepository: templateRepository ?? FakeServiceTemplateRepository(),
           mechanicIdOverride: mechanicIdOverride,
           onClaimInspection: repo.claimInspection,
         ),
@@ -662,6 +802,284 @@ void main() {
           find.byKey(const Key('notes-input-Engine Oil')),
         );
         expect(notesField.enabled, isFalse);
+      },
+    );
+  });
+
+  group('InspectionWorkspaceScreen M10 Dynamic Scoped & Custom Checklists', () {
+    testWidgets(
+      'renders 3-check scoped Oil Change template, scope header chip, and MARK ALL 3 ITEMS GOOD',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final oilChangeInspection = InspectionModel(
+          id: 'insp-oil-1',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: 'mech-1',
+          status: InspectionStatus.inProgress,
+          templateId: 'tpl-oil',
+          templateName: 'Oil Change Service',
+          checklistSchema: const [
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Engine Oil'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Oil Filter'),
+            InspectionCheckItem(
+              category: 'Oil & Engine',
+              itemName: 'Drain Plug & Leak Check',
+            ),
+          ],
+          createdAt: DateTime(2026, 12, 5, 9, 0),
+          updatedAt: DateTime(2026, 12, 5, 9, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: oilChangeInspection,
+          inspectionsById: {'insp-oil-1': oilChangeInspection},
+        );
+
+        await tester.pumpWidget(
+          buildScreen(repo, inspectionId: 'insp-oil-1'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('chip_inspection_scope')), findsOneWidget);
+        expect(find.text('Oil Change Service'), findsOneWidget);
+        expect(find.text('0 / 3 checked'), findsOneWidget);
+
+        // Only scoped Oil & Engine category and 3 items are rendered
+        expect(find.text('OIL & ENGINE'), findsOneWidget);
+        expect(find.text('BRAKES & SUSPENSION'), findsNothing);
+        expect(find.text('Engine Oil'), findsOneWidget);
+        expect(find.text('Oil Filter'), findsOneWidget);
+        expect(find.text('Drain Plug & Leak Check'), findsOneWidget);
+
+        // Dynamic bulk pass label
+        expect(find.text('MARK ALL 3 ITEMS GOOD'), findsOneWidget);
+        expect(find.text('MARK ALL 5 CATEGORIES GOOD'), findsNothing);
+
+        final bulkBtn = find.byKey(const Key('btn_mark_all_good'));
+        expect(tester.getSize(bulkBtn).height, greaterThanOrEqualTo(44));
+        await tester.ensureVisible(bulkBtn);
+        await tester.tap(bulkBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('3 / 3 checked'), findsOneWidget);
+        expect(find.text('3/3 CHECKED'), findsWidgets);
+
+        // Allow confirmation SnackBar to dismiss before tapping bottom Submit CTA on 320px viewport.
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+
+        final submitBtn = find.byKey(const Key('btn_submit_inspection'));
+        await tester.ensureVisible(submitBtn);
+        await tester.tap(submitBtn);
+        await tester.pumpAndSettle();
+
+        expect(repo.submitCalled, isTrue);
+        expect(repo.findings.length, 3);
+      },
+    );
+
+    testWidgets(
+      'preserves MARK ALL 5 CATEGORIES GOOD and Full 17-Point Inspection scope when checklistSchema is null',
+      (tester) async {
+        final fullInsp = InspectionModel(
+          id: 'insp-full-fallback',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: 'mech-1',
+          status: InspectionStatus.inProgress,
+          checklistSchema: null,
+          createdAt: DateTime(2026, 12, 5, 9, 0),
+          updatedAt: DateTime(2026, 12, 5, 9, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: fullInsp,
+          inspectionsById: {'insp-full-fallback': fullInsp},
+        );
+
+        await tester.pumpWidget(
+          buildScreen(repo, inspectionId: 'insp-full-fallback'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Full 17-Point Inspection'), findsOneWidget);
+        expect(find.text('0 / 17 checked'), findsOneWidget);
+        expect(find.text('MARK ALL 5 CATEGORIES GOOD'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Customize Checklist allows + Add Custom Check with validation, preserves existing selections, and persists via updateChecklistSchema',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final oilChangeInspection = InspectionModel(
+          id: 'insp-oil-custom',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: 'mech-1',
+          status: InspectionStatus.inProgress,
+          templateId: 'tpl-oil',
+          templateName: 'Oil Change Service',
+          checklistSchema: const [
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Engine Oil'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Oil Filter'),
+            InspectionCheckItem(
+              category: 'Oil & Engine',
+              itemName: 'Drain Plug & Leak Check',
+            ),
+          ],
+          createdAt: DateTime(2026, 12, 5, 9, 0),
+          updatedAt: DateTime(2026, 12, 5, 9, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: oilChangeInspection,
+          inspectionsById: {'insp-oil-custom': oilChangeInspection},
+        );
+
+        await tester.pumpWidget(
+          buildScreen(repo, inspectionId: 'insp-oil-custom'),
+        );
+        await tester.pumpAndSettle();
+
+        // Mark Engine Oil as Critical before customizing
+        final critBtn = find.byKey(const Key('condition-Engine Oil-Critical'));
+        await tester.ensureVisible(critBtn);
+        await tester.tap(critBtn);
+        await tester.pumpAndSettle();
+        expect(find.text('1 / 3 checked'), findsOneWidget);
+
+        // Open Customize Checklist modal
+        final customizeBtn = find.byKey(const Key('btn_customize_checklist'));
+        expect(tester.getSize(customizeBtn).height, greaterThanOrEqualTo(44));
+        await tester.ensureVisible(customizeBtn);
+        await tester.tap(customizeBtn);
+        await tester.pumpAndSettle();
+
+        // Validate empty item name
+        final addCheckBtn = find.byKey(const Key('btn_add_custom_check'));
+        await tester.ensureVisible(addCheckBtn);
+        await tester.tap(addCheckBtn);
+        await tester.pumpAndSettle();
+        expect(find.text('Enter a check item name.'), findsOneWidget);
+
+        // Verify remove button touch target >= 44x44
+        final removeBtn = find.byKey(const Key('btn_remove_check_item_0'));
+        expect(tester.getSize(removeBtn).width, greaterThanOrEqualTo(44));
+        expect(tester.getSize(removeBtn).height, greaterThanOrEqualTo(44));
+
+        // Add custom check item
+        await tester.enterText(
+          find.byKey(const Key('input_custom_check_category')),
+          'Oil & Engine',
+        );
+        await tester.enterText(
+          find.byKey(const Key('input_custom_check_item_name')),
+          'PCV Valve Check',
+        );
+        await tester.ensureVisible(addCheckBtn);
+        await tester.tap(addCheckBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Save Checklist (4 items)'), findsOneWidget);
+
+        final saveBtn = find.byKey(const Key('btn_save_checklist_schema'));
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(repo.updateSchemaCalls, 1);
+        expect(repo.lastUpdatedSchema?.length, 4);
+        expect(
+          repo.lastUpdatedSchema?.any((i) => i.itemName == 'PCV Valve Check'),
+          isTrue,
+        );
+        expect(find.text('PCV Valve Check'), findsOneWidget);
+        expect(find.text('MARK ALL 4 ITEMS GOOD'), findsOneWidget);
+        // Existing Engine Oil Critical finding selection was preserved!
+        expect(find.text('1 / 4 checked'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Customize Checklist supports Switch/Merge live templates & Expand to Full 17-Point with zero 320px overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final insp = InspectionModel(
+          id: 'insp-switch-1',
+          serviceOrderId: 'SO-2026-0143',
+          mechanicId: 'mech-1',
+          status: InspectionStatus.inProgress,
+          templateId: 'tpl-oil',
+          templateName: 'Oil Change Service',
+          checklistSchema: const [
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Engine Oil'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Oil Filter'),
+            InspectionCheckItem(
+              category: 'Oil & Engine',
+              itemName: 'Drain Plug & Leak Check',
+            ),
+          ],
+          createdAt: DateTime(2026, 12, 5, 9, 0),
+          updatedAt: DateTime(2026, 12, 5, 9, 0),
+        );
+        final repo = FakeInspectionRepository(
+          initialInspection: insp,
+          inspectionsById: {'insp-switch-1': insp},
+        );
+
+        await tester.pumpWidget(
+          buildScreen(repo, inspectionId: 'insp-switch-1'),
+        );
+        await tester.pumpAndSettle();
+
+        final customizeBtn = find.byKey(const Key('btn_customize_checklist'));
+        await tester.ensureVisible(customizeBtn);
+        await tester.tap(customizeBtn);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.text('Brake Service'), findsOneWidget);
+        expect(find.text('Full Tune-Up Package'), findsOneWidget);
+
+        // Merge Brake Service (3 + 2 = 5 items)
+        final mergeBrake = find.byKey(const Key('btn_merge_template_tpl-brake'));
+        await tester.ensureVisible(mergeBrake);
+        await tester.tap(mergeBrake);
+        await tester.pumpAndSettle();
+        expect(find.text('Save Checklist (5 items)'), findsOneWidget);
+
+        // Switch to Full Tune-Up Package (5 items)
+        final switchTune = find.byKey(const Key('btn_switch_template_pkg-tune'));
+        await tester.ensureVisible(switchTune);
+        await tester.tap(switchTune);
+        await tester.pumpAndSettle();
+        expect(find.text('Save Checklist (5 items)'), findsOneWidget);
+
+        final saveBtn = find.byKey(const Key('btn_save_checklist_schema'));
+        await tester.tap(saveBtn);
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(repo.lastUpdatedTemplateId, 'pkg-tune');
+        expect(repo.lastUpdatedTemplateName, 'Full Tune-Up Package');
+        expect(find.text('Full Tune-Up Package'), findsOneWidget);
+        expect(find.text('MARK ALL 5 ITEMS GOOD'), findsOneWidget);
+
+        // Re-open and Expand to Full 17-Point
+        await tester.ensureVisible(find.byKey(const Key('btn_customize_checklist')));
+        await tester.tap(find.byKey(const Key('btn_customize_checklist')));
+        await tester.pumpAndSettle();
+
+        final expandBtn = find.byKey(const Key('btn_expand_full_17'));
+        await tester.ensureVisible(expandBtn);
+        await tester.tap(expandBtn);
+        await tester.pumpAndSettle();
+        expect(find.text('Save Checklist (17 items)'), findsOneWidget);
       },
     );
   });

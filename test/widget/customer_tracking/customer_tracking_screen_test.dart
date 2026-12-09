@@ -8,6 +8,19 @@ import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/customer_tracking/data/customer_tracking_repository.dart';
 import 'package:pitmate/features/customer_tracking/models/customer_tracking_model.dart';
 import 'package:pitmate/features/customer_tracking/presentation/customer_tracking_screen.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
+
+class _FakeTrackingNotificationsNotifier extends NotificationsNotifier {
+  @override
+  NotificationsState build() => const NotificationsState();
+
+  void emitRealtimeEvent() {
+    state = state.copyWith(
+      realtimeEventVersion: state.realtimeEventVersion + 1,
+      lastEventType: 'INSERT',
+    );
+  }
+}
 
 class FakeAuthNotifier extends AuthNotifier {
   FakeAuthNotifier(this._state);
@@ -28,6 +41,7 @@ class FakeCustomerTrackingRepository extends CustomerTrackingRepository {
   final List<CustomerServiceOrderHistoryItem> historyOrders;
   final Map<String, CustomerTrackingSummary> summariesByOrderId;
   String? lastFetchedOrderId;
+  int fetchSummaryCalls = 0;
 
   @override
   Future<String?> getCurrentCustomerId() async => 'cust-101';
@@ -37,6 +51,7 @@ class FakeCustomerTrackingRepository extends CustomerTrackingRepository {
     required String customerId,
     String? orderId,
   }) async {
+    fetchSummaryCalls++;
     lastFetchedOrderId = orderId;
     if (orderId != null && summariesByOrderId.containsKey(orderId)) {
       return summariesByOrderId[orderId]!;
@@ -240,5 +255,79 @@ void main() {
 
     expect(fakeRepo.lastFetchedOrderId, 'so-closed-2');
     expect(find.text('Honda Civic RS'), findsOneWidget);
+  });
+
+  testWidgets(
+      'CustomerTrackingScreen shows template badges on active & history cards on 320px and silently refreshes on realtimeEventVersion',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final fakeNotif = _FakeTrackingNotificationsNotifier();
+    final activeSummary = CustomerTrackingSummary(
+      hasActiveOrder: true,
+      orderId: 'so-tpl-1',
+      orderNumber: 'SO-2026-0901',
+      status: 'in_progress',
+      serviceTemplateId: 'tpl-oil',
+      serviceTemplateName: 'Oil Change Service',
+      currentStageIndex: 4,
+      vehicleMake: 'Toyota',
+      vehicleModel: 'GR Yaris',
+      licensePlate: 'B 1234 TOY',
+      mileageKm: 10450,
+      invoiceId: 'inv-1',
+      totalAmountCents: 65500000,
+      outstandingBalanceCents: 65500000,
+    );
+
+    final history = [
+      CustomerServiceOrderHistoryItem(
+        id: 'so-hist-1',
+        orderNumber: 'SO-2026-0800',
+        status: 'closed',
+        odometer: 9000,
+        serviceTemplateName: 'Full Tune-Up Package',
+        createdAt: DateTime(2026, 11, 20),
+        updatedAt: DateTime(2026, 11, 20),
+        vehicleMake: 'Toyota',
+        vehicleModel: 'GR Yaris',
+        licensePlate: 'B 1234 TOY',
+      ),
+    ];
+
+    final fakeRepo = FakeCustomerTrackingRepository(
+      activeSummary,
+      historyOrders: history,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authNotifierProvider.overrideWith(
+            () => FakeAuthNotifier(const AuthAuthenticated(testProfile)),
+          ),
+          customerTrackingRepositoryProvider.overrideWithValue(fakeRepo),
+          notificationsNotifierProvider.overrideWith(() => fakeNotif),
+        ],
+        child: const MaterialApp(
+          home: CustomerTrackingScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('badge_tracking_service_template')), findsOneWidget);
+    expect(find.text('Oil Change Service'), findsOneWidget);
+    expect(find.byKey(const Key('badge_history_template_so-hist-1')), findsOneWidget);
+    expect(find.text('Full Tune-Up Package'), findsOneWidget);
+    expect(fakeRepo.fetchSummaryCalls, 1);
+
+    fakeNotif.emitRealtimeEvent();
+    await tester.pumpAndSettle();
+    expect(fakeRepo.fetchSummaryCalls, 2);
   });
 }

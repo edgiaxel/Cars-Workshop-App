@@ -7,8 +7,21 @@ import 'package:pitmate/features/inventory/data/models/part_request_model.dart';
 import 'package:pitmate/features/inventory/data/models/service_task_part_consumption_model.dart';
 import 'package:pitmate/features/inventory/data/repositories/part_operations_repository.dart';
 import 'package:pitmate/features/mechanic/presentation/operation_workspace_screen.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/service_operations/data/models/service_order_task_model.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
+
+class _FakeOpNotificationsNotifier extends NotificationsNotifier {
+  @override
+  NotificationsState build() => const NotificationsState();
+
+  void emitRealtimeEvent() {
+    state = state.copyWith(
+      realtimeEventVersion: state.realtimeEventVersion + 1,
+      lastEventType: 'INSERT',
+    );
+  }
+}
 
 class FakeServiceOperationsRepository extends ServiceOperationsRepository {
   FakeServiceOperationsRepository(
@@ -762,6 +775,47 @@ void main() {
         expect(partRepo.lastConsumeArgs?['partId'], 'part-1');
         expect(partRepo.lastConsumeArgs?['consumedQty'], 2);
         expect(partRepo.lastConsumeArgs?['returnedQty'], 1);
+      },
+    );
+
+    testWidgets(
+      'displays active template pill on 320px and silently refreshes on realtimeEventVersion',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final fakeNotif = _FakeOpNotificationsNotifier();
+        final opsRepo = FakeServiceOperationsRepository(buildInitialTask());
+        final partRepo = FakePartOperationsRepository();
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              notificationsNotifierProvider.overrideWith(() => fakeNotif),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: OperationWorkspaceScreen(
+                taskId: 'task-1',
+                operationsRepository: opsRepo,
+                partOperationsRepository: partRepo,
+                mechanicIdOverride: 'mech-1',
+                initialTemplateName: 'Full Set Brake Replacement',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const Key('badge_operation_template')), findsOneWidget);
+        expect(find.text('Full Set Brake Replacement'), findsOneWidget);
+        expect(opsRepo.fetchTasksCalls, 1);
+
+        fakeNotif.emitRealtimeEvent();
+        await tester.pumpAndSettle();
+        expect(opsRepo.fetchTasksCalls, 2);
       },
     );
   });

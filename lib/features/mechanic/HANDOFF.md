@@ -77,3 +77,51 @@ Implement M9 Mechanic lifecycle guards, claim-before-edit inspection workflow, t
 - `flutter analyze --no-pub --no-fatal-infos lib/features/mechanic/ lib/features/customers/presentation/customer_estimate_approval_screen.dart lib/features/customer_tracking/presentation/customer_tracking_screen.dart lib/features/bookings/presentation/screens/ test/widget/mechanic/ test/widget/customers/customer_estimate_approval_test.dart`: PASSED (0 errors, 0 warnings, 0 non-material infos).
 - `flutter test --no-pub -r compact test/widget/mechanic/operation_workspace_test.dart test/widget/mechanic/inspection_workspace_test.dart test/widget/mechanic/mechanic_home_test.dart test/widget/customers/customer_estimate_approval_test.dart`: PASSED (29/29 tests passing).
 - `flutter test --no-pub -r compact test/widget/mechanic/ test/widget/customers/customer_estimate_approval_test.dart test/widget/customer_tracking/customer_tracking_screen_test.dart test/widget/bookings/`: PASSED (42/42 tests passing).
+
+---
+
+# Milestone M10 Handoff - Worktree 3 (`feature/m10-mechanic-customer-dynamic-flow`)
+
+## 1. Assigned Task
+Implement M10 dynamic scoped/custom inspection checklists, live service template/package booking catalog, active template badges across mechanic & customer workspaces, and silent `notificationsNotifierProvider` realtime refreshes across owned screens and widget tests.
+
+## 2. Owned Files Modified
+- `lib/features/mechanic/presentation/inspection_workspace_screen.dart`
+- `lib/features/mechanic/presentation/mechanic_home_screen.dart`
+- `lib/features/mechanic/presentation/operation_workspace_screen.dart`
+- `lib/features/bookings/presentation/screens/book_service_screen.dart`
+- `lib/features/customer_tracking/presentation/customer_tracking_screen.dart`
+- `lib/features/invoices/presentation/customer_invoices_screen.dart`
+- `test/widget/mechanic/inspection_workspace_test.dart`
+- `test/widget/mechanic/mechanic_home_test.dart`
+- `test/widget/mechanic/operation_workspace_test.dart`
+- `test/widget/bookings/book_service_screen_test.dart`
+- `test/widget/customer_tracking/customer_tracking_screen_test.dart`
+- `lib/features/mechanic/HANDOFF.md`
+
+## 3. Exported Entry Points & Changes
+- **`InspectionWorkspaceScreen`** (`lib/features/mechanic/presentation/inspection_workspace_screen.dart`):
+  - Added optional `IServiceTemplateRepository? templateRepository` parameter (defaults to `ref.read(serviceTemplateRepositoryProvider)`).
+  - Derives active inspection categories from `_currentInspection?.checklistSchema` when non-empty, falling back to `kStandardInspectionCategories` (5 categories / 17 checks).
+  - Added scope header (`Key('chip_inspection_scope')`) showing `_currentInspection?.templateName ?? _telemetry?.serviceTemplateName ?? 'Full 17-Point Inspection'`, progress counter (`Key('text_inspection_progress')`: `'$checked / $total checked'`), and responsive AppBar badge hiding on `< 400px` width to prevent `320px` overflow.
+  - Preserved `"MARK ALL 5 CATEGORIES GOOD"` verbatim when `_isUsingStandardFullChecklist` is true, and labels the scoped/custom bulk button `"MARK ALL $totalItems ITEMS GOOD"` (`Key('btn_mark_all_good')`).
+  - Added `"Customize Checklist"` (`Key('btn_customize_checklist')`) bottom sheet for editable assigned mechanic/admin sessions with live `IServiceTemplateRepository` template/package Switch & Merge, `+ Add Custom Check` (`input_custom_check_category`, `input_custom_check_item_name`, `btn_add_custom_check`) with validation, `>= 44x44px` remove-item controls (`btn_remove_check_item_*`, minimum 1 item kept), `"Expand to Full 17-Point"` (`btn_expand_full_17`), and save (`btn_save_checklist_schema`) persisting via `IInspectionRepository.updateChecklistSchema(...)` while preserving existing item findings.
+- **`MechanicHomeScreen`** (`lib/features/mechanic/presentation/mechanic_home_screen.dart`):
+  - Added optional `Map<String, String>? initialTemplateNamesByOrderId`, fetches template names from `inspections` (`service_templates(name)`) and `service_orders`, displays active template/package pills on inspection & task cards, and subscribes to `notificationsNotifierProvider.select((s) => s.realtimeEventVersion)` for silent live reload.
+- **`OperationWorkspaceScreen`** (`lib/features/mechanic/presentation/operation_workspace_screen.dart`):
+  - Added optional `String? initialTemplateName`, queries linked template name from `service_orders`, renders `Key('badge_operation_template')` pill, listens to `notificationsNotifierProvider.select((s) => s.realtimeEventVersion)` for silent live reload, hides redundant AppBar back action on `< 600px`, and wraps task metadata rows in `Flexible` for `320px` zero-overflow compliance.
+- **`BookServiceScreen`** (`lib/features/bookings/presentation/screens/book_service_screen.dart`):
+  - Added optional `IServiceTemplateRepository? templateRepository`, loads active templates/packages via `fetchTemplates(activeOnly: true)` without hardcoded service list arrays, provides `Quick Templates`, `Service Packages`, and `Custom Problem` tabs showing duration (`X min`), check count (`N checks`), `formattedBundleEstimate`, and submits `'service_template_id'` alongside `'service_type'`.
+- **`CustomerTrackingScreen`** (`lib/features/customer_tracking/presentation/customer_tracking_screen.dart`) & **`CustomerInvoicesScreen`** (`lib/features/invoices/presentation/customer_invoices_screen.dart`):
+  - Displays `serviceTemplateName` / resolved template badges (`Key('badge_tracking_service_template')`, `Key('badge_history_template_*')`, `Key('badge_invoice_template_*')`) when present, and listens to `notificationsNotifierProvider.select((s) => s.realtimeEventVersion)` for silent refresh (keeping `initialTemplateNamesByOrderId` / `initialInvoices` safe in isolated widget tests).
+
+## 4. Verification
+- Zero Unicode em dashes (U+2014) in all owned source, test, and handoff files (verified 0 grep matches).
+- `flutter analyze --no-pub --no-fatal-infos` -> PASSED (exit code 0; 86 repo-wide `package:flutter/material.dart` deprecation infos, 0 errors/warnings).
+- `flutter test --no-pub -r compact test/widget/mechanic test/widget/bookings test/widget/customer_tracking` -> PASSED (39/39 passing, exit code 0).
+- `flutter test --no-pub -r compact test/widget/mechanic test/widget/bookings test/widget/customer_tracking test/widget/invoices/customer_invoices_screen_test.dart` -> PASSED (43/43 passing, exit code 0).
+
+## 5. Caveats & Integration Notes
+- Worktree pre-existed with an unstaged modification in `docs/MILESTONE.md` before `feature/m10-mechanic-customer-dynamic-flow` was branched; left untouched and excluded from commits per ownership rules.
+- Requires `flutter pub get --offline` in fresh isolated worktrees if `.dart_tool/package_config.json` is not present.
+- Integration merge: wire cleanly alongside `WT-1` (notifications/templates repositories & realtime triggers) and `WT-2` (admin dispatch & invoice review).

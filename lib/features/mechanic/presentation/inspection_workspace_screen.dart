@@ -10,6 +10,8 @@ import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:pitmate/core/utils/result.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import '../../../app/theme/app_colors.dart';
 import '../../../app/theme/app_spacing.dart';
 import '../../../app/theme/app_typography.dart';
@@ -63,6 +65,7 @@ class InspectionWorkspaceScreen extends ConsumerStatefulWidget {
     this.inspectionId,
     this.initialTelemetry,
     this.repository,
+    this.templateRepository,
     this.mechanicIdOverride,
     this.onClaimInspection,
   });
@@ -71,6 +74,7 @@ class InspectionWorkspaceScreen extends ConsumerStatefulWidget {
   final String? inspectionId;
   final ServiceOrderTelemetry? initialTelemetry;
   final IInspectionRepository? repository;
+  final IServiceTemplateRepository? templateRepository;
   final String? mechanicIdOverride;
   final Future<Result<InspectionModel>> Function(String inspectionId)?
       onClaimInspection;
@@ -83,6 +87,7 @@ class InspectionWorkspaceScreen extends ConsumerStatefulWidget {
 class _InspectionWorkspaceScreenState
     extends ConsumerState<InspectionWorkspaceScreen> {
   late final IInspectionRepository _repository;
+  late final IServiceTemplateRepository _templateRepository;
   bool _isLoading = true;
   bool _isSubmitting = false;
   bool _isClaiming = false;
@@ -99,10 +104,43 @@ class _InspectionWorkspaceScreenState
   final Map<String, _ItemDiagnosticState> _itemsState = {};
   String _selectedCategory = 'Powertrain';
 
+  bool get _isUsingStandardFullChecklist {
+    final schema = _currentInspection?.checklistSchema;
+    return schema == null || schema.isEmpty;
+  }
+
+  Map<String, List<String>> get _activeCategories {
+    final schema = _currentInspection?.checklistSchema;
+    if (schema == null || schema.isEmpty) {
+      return kStandardInspectionCategories;
+    }
+    final grouped = <String, List<String>>{};
+    for (final item in schema) {
+      final cat = item.category.trim().isEmpty ? 'General' : item.category.trim();
+      final name = item.itemName.trim();
+      if (name.isEmpty) continue;
+      final list = grouped.putIfAbsent(cat, () => []);
+      if (!list.any((e) => e.toLowerCase() == name.toLowerCase())) {
+        list.add(name);
+      }
+    }
+    return grouped.isEmpty ? kStandardInspectionCategories : grouped;
+  }
+
+  String get _scopeLabel {
+    final inspName = _currentInspection?.templateName?.trim();
+    if (inspName != null && inspName.isNotEmpty) return inspName;
+    final telName = _telemetry?.serviceTemplateName?.trim();
+    if (telName != null && telName.isNotEmpty) return telName;
+    return 'Full 17-Point Inspection';
+  }
+
   @override
   void initState() {
     super.initState();
     _repository = widget.repository ?? ref.read(inspectionRepositoryProvider);
+    _templateRepository =
+        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
     _initializeChecklist();
     _loadInspectionData();
   }
@@ -122,19 +160,46 @@ class _InspectionWorkspaceScreenState
     super.dispose();
   }
 
-  void _initializeChecklist() {
+  void _initializeChecklist({bool preserveExisting = false}) {
+    final previous = preserveExisting
+        ? Map<String, _ItemDiagnosticState>.from(_itemsState)
+        : <String, _ItemDiagnosticState>{};
+    final previousLower = <String, _ItemDiagnosticState>{
+      for (final e in previous.entries) e.key.toLowerCase(): e.value,
+    };
+
     _itemsState.clear();
-    for (final entry in kStandardInspectionCategories.entries) {
+    final categories = _activeCategories;
+    for (final entry in categories.entries) {
       final category = entry.key;
       for (final item in entry.value) {
         final key = '$category::$item';
-        _itemsState[key] = _ItemDiagnosticState(
-          category: category,
-          itemName: item,
-          condition: FindingCondition.good,
-          severity: SeverityLevel.low,
-        );
+        final existing = previous[key] ?? previousLower[key.toLowerCase()];
+        if (existing != null) {
+          final preserved = _ItemDiagnosticState(
+            category: category,
+            itemName: item,
+            condition: existing.condition,
+            severity: existing.severity,
+          )
+            ..notes = existing.notes
+            ..recommendedAction = existing.recommendedAction
+            ..isEvaluated = existing.isEvaluated
+            ..existingFindingId = existing.existingFindingId;
+          _itemsState[key] = preserved;
+        } else {
+          _itemsState[key] = _ItemDiagnosticState(
+            category: category,
+            itemName: item,
+            condition: FindingCondition.good,
+            severity: SeverityLevel.low,
+          );
+        }
       }
+    }
+
+    if (categories.isNotEmpty && !categories.containsKey(_selectedCategory)) {
+      _selectedCategory = categories.keys.first;
     }
   }
 
@@ -218,7 +283,7 @@ class _InspectionWorkspaceScreenState
       _errorMessage = null;
     });
 
-    _initializeChecklist();
+    _itemsState.clear();
     _summaryController.clear();
     _assignmentNote = null;
     _currentInspection = null;
@@ -277,6 +342,7 @@ class _InspectionWorkspaceScreenState
         if (widget.initialTelemetry != null) {
           orderId = widget.initialTelemetry!.orderId;
         } else {
+          _initializeChecklist();
           if (mounted) {
             setState(() {
               _availableInspections = available;
@@ -297,6 +363,7 @@ class _InspectionWorkspaceScreenState
         if (telemetryResult.isSuccess && telemetryResult.dataOrNull != null) {
           _telemetry = telemetryResult.dataOrNull;
         } else {
+          _initializeChecklist();
           if (mounted) {
             setState(() {
               _availableInspections = available;
@@ -331,6 +398,7 @@ class _InspectionWorkspaceScreenState
           _currentInspection = sessionResult.dataOrNull!;
           _inspectionId = _currentInspection!.id;
         } else {
+          _initializeChecklist();
           if (mounted) {
             setState(() {
               _availableInspections = available;
@@ -342,6 +410,9 @@ class _InspectionWorkspaceScreenState
           return;
         }
       }
+
+      // Initialize dynamic checklist AFTER _currentInspection is loaded so scoped schemas apply.
+      _initializeChecklist();
 
       final sessionSummary =
           _currentInspection?.summary ?? matchedRow?['summary'] as String?;
@@ -362,10 +433,14 @@ class _InspectionWorkspaceScreenState
           _inspectionId!,
         );
         if (findingsResult.isSuccess && findingsResult.dataOrNull != null) {
+          final lowerLookup = <String, _ItemDiagnosticState>{
+            for (final entry in _itemsState.entries)
+              entry.key.toLowerCase(): entry.value,
+          };
           for (final finding in findingsResult.dataOrNull!) {
             final key = '${finding.category}::${finding.itemName}';
-            if (_itemsState.containsKey(key)) {
-              final state = _itemsState[key]!;
+            final state = _itemsState[key] ?? lowerLookup[key.toLowerCase()];
+            if (state != null) {
               state.condition = finding.condition;
               state.severity = finding.severity;
               state.notes = finding.notes ?? '';
@@ -410,7 +485,7 @@ class _InspectionWorkspaceScreenState
 
   bool get _isChecklistComplete {
     if (_evaluatedItemsCount == 0) return false;
-    for (final category in kStandardInspectionCategories.keys) {
+    for (final category in _activeCategories.keys) {
       if (!_touchedCategories.contains(category)) {
         return false;
       }
@@ -447,6 +522,13 @@ class _InspectionWorkspaceScreenState
 
   bool get _isChecklistLocked =>
       _isCurrentInspectionSubmitted || _needsClaim || _isLockedByOtherMechanic;
+
+  bool get _canCustomizeChecklist =>
+      _inspectionId != null &&
+      _inspectionId!.isNotEmpty &&
+      !_isCurrentInspectionSubmitted &&
+      !_isLockedByOtherMechanic &&
+      (!_needsClaim || _isCurrentUserAdmin);
 
   Future<void> _handleClaimInspection() async {
     final insp = _currentInspection;
@@ -521,7 +603,7 @@ class _InspectionWorkspaceScreenState
     });
   }
 
-  void _markAllFiveCategoriesGood() {
+  void _markAllCategoriesGood() {
     if (_isChecklistLocked) return;
     setState(() {
       for (final item in _itemsState.values) {
@@ -531,33 +613,101 @@ class _InspectionWorkspaceScreenState
       }
     });
     if (mounted) {
+      final msg = _isUsingStandardFullChecklist
+          ? 'All 5 categories baselined as Good. Adjust any exceptions below.'
+          : 'All $_totalItems checklist items baselined as Good. Adjust any exceptions below.';
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'All 5 categories baselined as Good. Adjust any exceptions below.',
-            ),
+          SnackBar(
+            content: Text(msg),
             backgroundColor: AppColors.success,
+            duration: const Duration(seconds: 2),
           ),
         );
     }
   }
 
+  List<InspectionCheckItem> _currentSchemaItems() {
+    final existingSchema = _currentInspection?.checklistSchema;
+    if (existingSchema != null && existingSchema.isNotEmpty) {
+      return List<InspectionCheckItem>.from(existingSchema);
+    }
+    return [
+      for (final entry in kStandardInspectionCategories.entries)
+        for (final itemName in entry.value)
+          InspectionCheckItem(category: entry.key, itemName: itemName),
+    ];
+  }
+
+  Future<void> _openCustomizeChecklistSheet() async {
+    final inspId = _inspectionId;
+    if (!_canCustomizeChecklist || inspId == null || inspId.isEmpty) return;
+
+    final updated = await showModalBottomSheet<InspectionModel>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return _CustomizeChecklistSheet(
+          inspectionId: inspId,
+          initialItems: _currentSchemaItems(),
+          initialTemplateId: _currentInspection?.templateId,
+          initialTemplateName: _scopeLabel,
+          templateRepository: _templateRepository,
+          inspectionRepository: _repository,
+        );
+      },
+    );
+
+    if (updated == null || !mounted) return;
+    setState(() {
+      _currentInspection = updated;
+      _inspectionId = updated.id;
+      _initializeChecklist(preserveExisting: true);
+      _availableInspections = _availableInspections.map((row) {
+        if (row['id'] == updated.id) {
+          return {
+            ...row,
+            'template_id': updated.templateId,
+            'template_name': updated.templateName,
+            'checklist_schema':
+                updated.checklistSchema?.map((e) => e.toJson()).toList(),
+          };
+        }
+        return row;
+      }).toList();
+    });
+
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            'Checklist updated (${_itemsState.length} items) - $_scopeLabel.',
+          ),
+          backgroundColor: AppColors.success,
+        ),
+      );
+  }
+
   Future<void> _submitInspection() async {
     if (_isChecklistLocked) return;
     if (!_isChecklistComplete) {
-      final missing = kStandardInspectionCategories.keys
+      final categories = _activeCategories.keys;
+      final missing = categories
           .where((cat) => !_touchedCategories.contains(cat))
           .join(', ');
+      final catCount = categories.length;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Cannot submit: Untouched categories ($missing). All 5 categories must be evaluated.',
+            'Cannot submit: Untouched categories ($missing). All $catCount ${catCount == 1 ? "category" : "categories"} must be evaluated.',
             style: AppTypography.bodySmall(color: Colors.white),
           ),
-          backgroundColor: AppColors.danger,
+          backgroundColor: AppColors.racingRed,
         ),
       );
       return;
@@ -679,6 +829,7 @@ class _InspectionWorkspaceScreenState
     final auth = ref.watch(authNotifierProvider);
     final mechanicName =
         auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
+    final showHeaderProgressBadge = MediaQuery.sizeOf(context).width >= 400;
 
     return ResponsiveRoleScaffold(
       roleTitle: 'Inspection Diagnostics',
@@ -709,17 +860,18 @@ class _InspectionWorkspaceScreenState
           : 'NO ACTIVE INSPECTION',
       actions: [
         const NotificationBellButton(),
-        Padding(
-          padding: const EdgeInsets.only(right: 8.0),
-          child: Center(
-            child: StatusBadge(
-              label: '$_evaluatedItemsCount/$_totalItems CHECKED',
-              type: _isChecklistComplete
-                  ? StatusBadgeType.success
-                  : StatusBadgeType.warning,
+        if (showHeaderProgressBadge)
+          Padding(
+            padding: const EdgeInsets.only(right: 8.0),
+            child: Center(
+              child: StatusBadge(
+                label: '$_evaluatedItemsCount/$_totalItems CHECKED',
+                type: _isChecklistComplete
+                    ? StatusBadgeType.success
+                    : StatusBadgeType.warning,
+              ),
             ),
           ),
-        ),
       ],
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -831,6 +983,8 @@ class _InspectionWorkspaceScreenState
                         textColor,
                         secondaryTextColor,
                       ),
+                      const SizedBox(height: 12),
+                      _buildScopeHeaderBar(isDark, textColor),
                       if (_assignmentNote != null &&
                           !_isCurrentInspectionSubmitted) ...[
                         const SizedBox(height: 12),
@@ -862,7 +1016,7 @@ class _InspectionWorkspaceScreenState
                           isLocked: true,
                         ),
                       ] else ...[
-                        // Quick baseline action across all 5 categories
+                        // Quick baseline action & checklist customization bar
                         Wrap(
                           alignment: WrapAlignment.spaceBetween,
                           crossAxisAlignment: WrapCrossAlignment.center,
@@ -870,31 +1024,67 @@ class _InspectionWorkspaceScreenState
                           runSpacing: 8,
                           children: [
                             Text(
-                              'MULTI-POINT DIAGNOSTIC CATEGORIES',
+                              _isUsingStandardFullChecklist
+                                  ? 'MULTI-POINT DIAGNOSTIC CATEGORIES'
+                                  : 'DIAGNOSTIC CHECKLIST (${_activeCategories.length} ${_activeCategories.length == 1 ? "CATEGORY" : "CATEGORIES"})',
                               style: AppTypography.labelLarge(
                                 color: textColor,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
-                            OutlinedButton.icon(
-                              key: const Key('btn_mark_all_good'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.success,
-                                side: const BorderSide(color: AppColors.success),
-                                minimumSize: const Size(0, 44),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 10,
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                OutlinedButton.icon(
+                                  key: const Key('btn_customize_checklist'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: isDark
+                                        ? AppColors.infoDark
+                                        : AppColors.info,
+                                    side: BorderSide(
+                                      color: isDark
+                                          ? AppColors.infoDark
+                                          : AppColors.info,
+                                    ),
+                                    minimumSize: const Size(44, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  onPressed: _canCustomizeChecklist
+                                      ? _openCustomizeChecklistSheet
+                                      : null,
+                                  icon: const Icon(Icons.tune, size: 18),
+                                  label: const Text(
+                                    'Customize Checklist',
+                                    style: TextStyle(fontWeight: FontWeight.w700),
+                                  ),
                                 ),
-                              ),
-                              onPressed: _isChecklistLocked
-                                  ? null
-                                  : _markAllFiveCategoriesGood,
-                              icon: const Icon(Icons.done_all, size: 18),
-                              label: const Text(
-                                'MARK ALL 5 CATEGORIES GOOD',
-                                style: TextStyle(fontWeight: FontWeight.w700),
-                              ),
+                                OutlinedButton.icon(
+                                  key: const Key('btn_mark_all_good'),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: AppColors.success,
+                                    side: const BorderSide(color: AppColors.success),
+                                    minimumSize: const Size(44, 44),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 10,
+                                    ),
+                                  ),
+                                  onPressed: _isChecklistLocked
+                                      ? null
+                                      : _markAllCategoriesGood,
+                                  icon: const Icon(Icons.done_all, size: 18),
+                                  label: Text(
+                                    _isUsingStandardFullChecklist
+                                        ? 'MARK ALL 5 CATEGORIES GOOD'
+                                        : 'MARK ALL $_totalItems ITEMS GOOD',
+                                    style: const TextStyle(fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -1534,11 +1724,84 @@ class _InspectionWorkspaceScreenState
     );
   }
 
+  Widget _buildScopeHeaderBar(bool isDark, Color textColor) {
+    final scopeColor = isDark ? AppColors.infoDark : AppColors.info;
+    final mutedText =
+        isDark ? AppColors.textSecondaryDark : const Color(0xFF535961);
+    final isScoped = !_isUsingStandardFullChecklist;
+
+    return PitCard(
+      key: const Key('card_inspection_scope'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      accentBorderLeft: scopeColor,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 10,
+        runSpacing: 8,
+        children: [
+          Container(
+            key: const Key('chip_inspection_scope'),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: scopeColor.withValues(alpha: 0.12),
+              borderRadius: AppSpacing.roundedSmall,
+              border: Border.all(color: scopeColor.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isScoped ? Icons.checklist_rtl : Icons.verified_outlined,
+                  size: 16,
+                  color: scopeColor,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    _scopeLabel,
+                    style: AppTypography.labelMedium(
+                      color: scopeColor,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (MediaQuery.sizeOf(context).width < 400)
+                StatusBadge(
+                  label: '$_evaluatedItemsCount/$_totalItems CHECKED',
+                  type: _isChecklistComplete
+                      ? StatusBadgeType.success
+                      : StatusBadgeType.warning,
+                ),
+              Text(
+                '$_evaluatedItemsCount / $_totalItems checked',
+                key: const Key('text_inspection_progress'),
+                style: AppTypography.telemetrySmall(
+                  color: mutedText,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCategorySelector(bool isDark) {
+    final categories = _activeCategories.keys;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
-        children: kStandardInspectionCategories.keys.map((category) {
+        children: categories.map((category) {
           final isSelected = _selectedCategory == category;
           final isTouched = _touchedCategories.contains(category);
 
@@ -1616,7 +1879,7 @@ class _InspectionWorkspaceScreenState
     Color secondaryTextColor, {
     bool isLocked = false,
   }) {
-    final items = kStandardInspectionCategories[_selectedCategory] ?? [];
+    final items = _activeCategories[_selectedCategory] ?? const [];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1662,7 +1925,8 @@ class _InspectionWorkspaceScreenState
         const SizedBox(height: 8),
         ...items.map((itemName) {
           final key = '$_selectedCategory::$itemName';
-          final itemState = _itemsState[key]!;
+          final itemState = _itemsState[key];
+          if (itemState == null) return const SizedBox.shrink();
           return _buildChecklistItemCard(
             itemState,
             isDark,
@@ -2066,6 +2330,11 @@ class _InspectionWorkspaceScreenState
 
   Widget _buildSubmitBar(bool isDark, {bool isLocked = false}) {
     final complete = _isChecklistComplete;
+    final catCount = _activeCategories.length;
+    final warningIconColor = isDark ? AppColors.warningDark : const Color(0xFF9A6210);
+    final requirementText = _isUsingStandardFullChecklist
+        ? 'Completeness requirement: Evaluate at least 1 item in each of the 5 categories (${_touchedCategories.length}/5 touched) before submission.'
+        : 'Completeness requirement: Evaluate at least 1 item in each of the $catCount ${catCount == 1 ? "category" : "categories"} (${_touchedCategories.length}/$catCount touched) before submission.';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2083,15 +2352,15 @@ class _InspectionWorkspaceScreenState
             ),
             child: Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.info_outline,
-                  color: AppColors.warning,
+                  color: warningIconColor,
                   size: 20,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Completeness requirement: Evaluate at least 1 item in each of the 5 categories (${_touchedCategories.length}/5 touched) before submission.',
+                    requirementText,
                     style: AppTypography.bodySmall(
                       color: isDark
                           ? AppColors.warningDark
@@ -2110,7 +2379,7 @@ class _InspectionWorkspaceScreenState
             onPressed: (_isSubmitting || isLocked) ? null : _submitInspection,
             style: ElevatedButton.styleFrom(
               backgroundColor: complete
-                  ? AppColors.accentRed
+                  ? AppColors.racingRed
                   : AppColors.graphiteSecondary,
               foregroundColor: Colors.white,
               minimumSize: const Size(double.infinity, 48),
@@ -2148,6 +2417,780 @@ class _InspectionWorkspaceScreenState
           ),
         ),
       ],
+    );
+  }
+}
+
+class _CustomizeChecklistSheet extends StatefulWidget {
+  const _CustomizeChecklistSheet({
+    required this.inspectionId,
+    required this.initialItems,
+    required this.initialTemplateId,
+    required this.initialTemplateName,
+    required this.templateRepository,
+    required this.inspectionRepository,
+  });
+
+  final String inspectionId;
+  final List<InspectionCheckItem> initialItems;
+  final String? initialTemplateId;
+  final String initialTemplateName;
+  final IServiceTemplateRepository templateRepository;
+  final IInspectionRepository inspectionRepository;
+
+  @override
+  State<_CustomizeChecklistSheet> createState() =>
+      _CustomizeChecklistSheetState();
+}
+
+class _CustomizeChecklistSheetState extends State<_CustomizeChecklistSheet> {
+  late List<InspectionCheckItem> _draftItems;
+  String? _draftTemplateId;
+  late String _draftTemplateName;
+
+  bool _isLoadingTemplates = true;
+  String? _templatesError;
+  List<ServiceTemplateModel> _templates = [];
+  int _templateFilterIndex = 0; // 0 = All, 1 = Templates, 2 = Packages
+
+  final TextEditingController _categoryController = TextEditingController();
+  final TextEditingController _itemNameController = TextEditingController();
+  String? _customCheckError;
+
+  bool _isSaving = false;
+  String? _saveError;
+
+  @override
+  void initState() {
+    super.initState();
+    _draftItems = List<InspectionCheckItem>.from(widget.initialItems);
+    _draftTemplateId = widget.initialTemplateId;
+    _draftTemplateName = widget.initialTemplateName;
+    if (_draftItems.isNotEmpty) {
+      _categoryController.text = _draftItems.first.category;
+    } else {
+      _categoryController.text = 'General';
+    }
+    _fetchTemplates();
+  }
+
+  @override
+  void dispose() {
+    _categoryController.dispose();
+    _itemNameController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _fetchTemplates() async {
+    setState(() {
+      _isLoadingTemplates = true;
+      _templatesError = null;
+    });
+
+    final result = await widget.templateRepository.fetchTemplates(activeOnly: true);
+    if (!mounted) return;
+    result.when(
+      success: (list) {
+        setState(() {
+          _templates = list;
+          _isLoadingTemplates = false;
+        });
+      },
+      failure: (err) {
+        setState(() {
+          _templatesError = err.message;
+          _isLoadingTemplates = false;
+        });
+      },
+    );
+  }
+
+  void _switchToTemplate(ServiceTemplateModel template) {
+    if (template.inspectionItems.isEmpty) return;
+    setState(() {
+      _draftItems = List<InspectionCheckItem>.from(template.inspectionItems);
+      _draftTemplateId = template.id;
+      _draftTemplateName = template.name;
+      _categoryController.text = _draftItems.first.category;
+      _saveError = null;
+    });
+  }
+
+  void _mergeTemplate(ServiceTemplateModel template) {
+    if (template.inspectionItems.isEmpty) return;
+    final seen = <String>{
+      for (final item in _draftItems)
+        '${item.category.toLowerCase()}::${item.itemName.toLowerCase()}',
+    };
+    final updated = List<InspectionCheckItem>.from(_draftItems);
+    var added = 0;
+    for (final item in template.inspectionItems) {
+      final key = '${item.category.toLowerCase()}::${item.itemName.toLowerCase()}';
+      if (seen.add(key)) {
+        updated.add(item);
+        added++;
+      }
+    }
+    setState(() {
+      _draftItems = updated;
+      _draftTemplateId = null;
+      if (!_draftTemplateName.toLowerCase().contains(template.name.toLowerCase())) {
+        _draftTemplateName = _draftTemplateName.isEmpty ||
+                _draftTemplateName == 'Full 17-Point Inspection'
+            ? 'Custom + ${template.name}'
+            : '$_draftTemplateName + ${template.name}';
+      }
+      _saveError = null;
+    });
+    if (added == 0 && mounted) {
+      ScaffoldMessenger.of(context)
+        ..clearSnackBars()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('All checks from ${template.name} are already included.'),
+          ),
+        );
+    }
+  }
+
+  void _expandToFull17Point() {
+    ServiceTemplateModel? fullTpl;
+    for (final t in _templates) {
+      if (t.isFullInspection) {
+        fullTpl = t;
+        break;
+      }
+    }
+    if (fullTpl != null && fullTpl.inspectionItems.isNotEmpty) {
+      _switchToTemplate(fullTpl);
+      return;
+    }
+    setState(() {
+      _draftItems = [
+        for (final entry in kStandardInspectionCategories.entries)
+          for (final itemName in entry.value)
+            InspectionCheckItem(category: entry.key, itemName: itemName),
+      ];
+      _draftTemplateId = null;
+      _draftTemplateName = 'Full 17-Point Inspection';
+      _categoryController.text = 'Powertrain';
+      _saveError = null;
+    });
+  }
+
+  void _addCustomCheck() {
+    final category = _categoryController.text.trim();
+    final itemName = _itemNameController.text.trim();
+    if (category.isEmpty) {
+      setState(() => _customCheckError = 'Enter a diagnostic category.');
+      return;
+    }
+    if (itemName.isEmpty) {
+      setState(() => _customCheckError = 'Enter a check item name.');
+      return;
+    }
+    final duplicate = _draftItems.any(
+      (item) =>
+          item.category.toLowerCase() == category.toLowerCase() &&
+          item.itemName.toLowerCase() == itemName.toLowerCase(),
+    );
+    if (duplicate) {
+      setState(
+        () => _customCheckError =
+            '"$itemName" already exists in $category.',
+      );
+      return;
+    }
+
+    setState(() {
+      _draftItems.add(
+        InspectionCheckItem(
+          category: category,
+          itemName: itemName,
+          required: true,
+        ),
+      );
+      _draftTemplateId = null;
+      if (_draftTemplateName.isEmpty) {
+        _draftTemplateName = 'Custom Checklist';
+      }
+      _itemNameController.clear();
+      _customCheckError = null;
+      _saveError = null;
+    });
+  }
+
+  void _removeItemAt(int index) {
+    if (_draftItems.length <= 1) return;
+    setState(() {
+      _draftItems.removeAt(index);
+      _draftTemplateId = null;
+      _saveError = null;
+    });
+  }
+
+  Future<void> _saveSchema() async {
+    if (_draftItems.isEmpty) {
+      setState(() => _saveError = 'Keep at least 1 diagnostic check item.');
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+      _saveError = null;
+    });
+
+    final resolvedName = _draftTemplateName.trim().isNotEmpty
+        ? _draftTemplateName.trim()
+        : 'Custom Checklist';
+
+    final res = await widget.inspectionRepository.updateChecklistSchema(
+      inspectionId: widget.inspectionId,
+      checklistSchema: _draftItems,
+      templateId: _draftTemplateId,
+      templateName: resolvedName,
+    );
+
+    if (!mounted) return;
+    res.when(
+      success: (updated) {
+        final normalized = (updated.checklistSchema == null ||
+                updated.checklistSchema!.isEmpty)
+            ? updated.copyWith(
+                checklistSchema: _draftItems,
+                templateId: _draftTemplateId,
+                templateName: resolvedName,
+              )
+            : updated;
+        Navigator.of(context).pop(normalized);
+      },
+      failure: (err) {
+        setState(() {
+          _isSaving = false;
+          _saveError = err.message;
+        });
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bgColor = isDark ? AppColors.surfaceDark : AppColors.surfaceLight;
+    final cardBg =
+        isDark ? AppColors.surfaceElevatedDark : AppColors.backgroundLight;
+    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final textColor =
+        isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
+    final mutedColor =
+        isDark ? AppColors.textSecondaryDark : const Color(0xFF535961);
+    final dangerText = isDark ? AppColors.dangerDark : AppColors.racingRed;
+    final infoColor = isDark ? AppColors.infoDark : AppColors.info;
+
+    final filteredTemplates = _templates.where((t) {
+      if (_templateFilterIndex == 1) return !t.isPackage;
+      if (_templateFilterIndex == 2) return t.isPackage;
+      return true;
+    }).toList();
+
+    final categorySuggestions = <String>{
+      ..._draftItems.map((e) => e.category),
+      'Powertrain',
+      'Brakes',
+      'Electrical & Battery',
+      'Tires & Chassis',
+      'General',
+    }.take(6).toList();
+
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 680,
+          maxHeight: MediaQuery.of(context).size.height * 0.9,
+        ),
+        child: Material(
+          color: bgColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.of(context).viewInsets.bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 8, 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Customize Checklist',
+                              style: AppTypography.headlineSmall(
+                                color: textColor,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Switch or merge templates, add checks, or trim scope.',
+                              style: AppTypography.bodySmall(color: mutedColor),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const Key('btn_close_customize_sheet'),
+                        constraints: const BoxConstraints(
+                          minWidth: 44,
+                          minHeight: 44,
+                        ),
+                        tooltip: 'Close',
+                        icon: Icon(Icons.close, color: textColor),
+                        onPressed:
+                            _isSaving ? null : () => Navigator.of(context).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: borderColor),
+
+                // Scrollable Body
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Quick Actions & Scope
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            StatusBadge(
+                              label: '${_draftItems.length} CHECK ITEMS',
+                              type: StatusBadgeType.info,
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('btn_expand_full_17'),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(44, 44),
+                                foregroundColor: infoColor,
+                                side: BorderSide(color: infoColor),
+                              ),
+                              onPressed:
+                                  _isSaving ? null : _expandToFull17Point,
+                              icon: const Icon(Icons.open_in_full, size: 16),
+                              label: const Text('Expand to Full 17-Point'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+
+                        // Switch or Merge Templates / Packages
+                        Text(
+                          'SWITCH OR MERGE TEMPLATE / PACKAGE',
+                          style: AppTypography.labelSmall(
+                            color: mutedColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final entry in const [
+                              (0, 'All'),
+                              (1, 'Templates'),
+                              (2, 'Packages'),
+                            ])
+                              ChoiceChip(
+                                key: Key('chip_tpl_filter_${entry.$1}'),
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.padded,
+                                label: Text(entry.$2),
+                                selected: _templateFilterIndex == entry.$1,
+                                selectedColor:
+                                    AppColors.racingRed.withValues(alpha: 0.14),
+                                labelStyle: AppTypography.labelSmall(
+                                  color: _templateFilterIndex == entry.$1
+                                      ? (isDark
+                                          ? AppColors.accentRed
+                                          : AppColors.racingRed)
+                                      : textColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                onSelected: (_) => setState(
+                                  () => _templateFilterIndex = entry.$1,
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (_isLoadingTemplates)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 16),
+                            child: Center(child: CircularProgressIndicator()),
+                          )
+                        else if (_templatesError != null)
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: AppColors.danger.withValues(alpha: 0.1),
+                              borderRadius: AppSpacing.roundedSmall,
+                              border: Border.all(
+                                color: AppColors.danger.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                Text(
+                                  'Unable to load template catalog.',
+                                  style: AppTypography.bodySmall(
+                                    color: dangerText,
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(44, 44),
+                                  ),
+                                  onPressed: _fetchTemplates,
+                                  icon: const Icon(Icons.refresh, size: 16),
+                                  label: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (filteredTemplates.isEmpty)
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              borderRadius: AppSpacing.roundedSmall,
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Text(
+                              'No active templates match this filter.',
+                              style: AppTypography.bodySmall(color: mutedColor),
+                            ),
+                          )
+                        else
+                          ...filteredTemplates.map((tpl) {
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: cardBg,
+                                borderRadius: AppSpacing.roundedSmall,
+                                border: Border.all(
+                                  color: _draftTemplateId == tpl.id
+                                      ? AppColors.racingRed
+                                      : borderColor,
+                                  width: _draftTemplateId == tpl.id ? 1.5 : 1,
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
+                                    children: [
+                                      Text(
+                                        tpl.name,
+                                        style: AppTypography.labelMedium(
+                                          color: textColor,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      StatusBadge(
+                                        label: tpl.templateKind.label,
+                                        type: tpl.isPackage
+                                            ? StatusBadgeType.warning
+                                            : StatusBadgeType.info,
+                                      ),
+                                      Text(
+                                        '${tpl.checkCount} checks',
+                                        style: AppTypography.telemetrySmall(
+                                          color: mutedColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      OutlinedButton(
+                                        key: Key(
+                                          'btn_switch_template_${tpl.id}',
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          minimumSize: const Size(44, 44),
+                                          foregroundColor: isDark
+                                              ? AppColors.accentRed
+                                              : AppColors.racingRed,
+                                          side: BorderSide(
+                                            color: isDark
+                                                ? AppColors.accentRed
+                                                : AppColors.racingRed,
+                                          ),
+                                        ),
+                                        onPressed: _isSaving
+                                            ? null
+                                            : () => _switchToTemplate(tpl),
+                                        child: const Text('Switch'),
+                                      ),
+                                      OutlinedButton(
+                                        key: Key(
+                                          'btn_merge_template_${tpl.id}',
+                                        ),
+                                        style: OutlinedButton.styleFrom(
+                                          minimumSize: const Size(44, 44),
+                                          foregroundColor: infoColor,
+                                          side: BorderSide(color: infoColor),
+                                        ),
+                                        onPressed: _isSaving
+                                            ? null
+                                            : () => _mergeTemplate(tpl),
+                                        child: const Text('+ Merge'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            );
+                          }),
+
+                        const SizedBox(height: 16),
+                        // Add Custom Check
+                        Text(
+                          'ADD CUSTOM CHECK',
+                          style: AppTypography.labelSmall(
+                            color: mutedColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: categorySuggestions.map((cat) {
+                            return ActionChip(
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.padded,
+                              label: Text(
+                                cat,
+                                style: AppTypography.labelSmall(color: textColor),
+                              ),
+                              onPressed: _isSaving
+                                  ? null
+                                  : () => setState(() {
+                                        _categoryController.text = cat;
+                                        _customCheckError = null;
+                                      }),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          key: const Key('input_custom_check_category'),
+                          controller: _categoryController,
+                          enabled: !_isSaving,
+                          decoration: const InputDecoration(
+                            labelText: 'Category',
+                            hintText: 'e.g. Brakes & Suspension',
+                            border: OutlineInputBorder(),
+                          ),
+                          style: AppTypography.bodySmall(color: textColor),
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          key: const Key('input_custom_check_item_name'),
+                          controller: _itemNameController,
+                          enabled: !_isSaving,
+                          decoration: const InputDecoration(
+                            labelText: 'Check Item Name',
+                            hintText: 'e.g. Rear Caliper Slide Play',
+                            border: OutlineInputBorder(),
+                          ),
+                          style: AppTypography.bodySmall(color: textColor),
+                        ),
+                        if (_customCheckError != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            _customCheckError!,
+                            style: AppTypography.bodySmall(
+                              color: dangerText,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: OutlinedButton.icon(
+                            key: const Key('btn_add_custom_check'),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(44, 44),
+                              foregroundColor: textColor,
+                            ),
+                            onPressed: _isSaving ? null : _addCustomCheck,
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('+ Add Custom Check'),
+                          ),
+                        ),
+
+                        const SizedBox(height: 18),
+                        // Current Checklist Items
+                        Text(
+                          'ACTIVE CHECKLIST ITEMS (${_draftItems.length})',
+                          style: AppTypography.labelSmall(
+                            color: mutedColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ..._draftItems.asMap().entries.map((entry) {
+                          final index = entry.key;
+                          final item = entry.value;
+                          final canRemove = _draftItems.length > 1 && !_isSaving;
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cardBg,
+                              borderRadius: AppSpacing.roundedSmall,
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        item.itemName,
+                                        style: AppTypography.bodySmall(
+                                          color: textColor,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      Text(
+                                        item.category,
+                                        style: AppTypography.telemetrySmall(
+                                          color: mutedColor,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  key: Key('btn_remove_check_item_$index'),
+                                  constraints: const BoxConstraints(
+                                    minWidth: 44,
+                                    minHeight: 44,
+                                  ),
+                                  tooltip: canRemove
+                                      ? 'Remove check item'
+                                      : 'At least 1 item required',
+                                  icon: Icon(
+                                    Icons.delete_outline,
+                                    color: canRemove ? dangerText : mutedColor,
+                                    size: 20,
+                                  ),
+                                  onPressed: canRemove
+                                      ? () => _removeItemAt(index)
+                                      : null,
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                        if (_saveError != null) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: AppColors.danger.withValues(alpha: 0.12),
+                              borderRadius: AppSpacing.roundedSmall,
+                              border: Border.all(
+                                color: AppColors.danger.withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Text(
+                              _saveError!,
+                              style: AppTypography.bodySmall(
+                                color: dangerText,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Sticky Footer
+                Divider(height: 1, color: borderColor),
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: ElevatedButton.icon(
+                    key: const Key('btn_save_checklist_schema'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.racingRed,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(double.infinity, 48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: AppSpacing.roundedSmall,
+                      ),
+                    ),
+                    onPressed: _isSaving ? null : _saveSchema,
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.save_outlined, size: 18),
+                    label: Text(
+                      _isSaving
+                          ? 'Saving...'
+                          : 'Save Checklist (${_draftItems.length} items)',
+                      style: AppTypography.labelLarge(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
