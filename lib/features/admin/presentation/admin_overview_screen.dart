@@ -6,6 +6,7 @@ import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/workshop/data/models/workshop_bay_model.dart';
 import 'package:pitmate/features/workshop/data/repositories/workshop_bay_repository.dart';
@@ -75,17 +76,19 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
     }
   }
 
-  Future<void> _loadOverviewData() async {
+  Future<void> _loadOverviewData({bool silent = false}) async {
     final client = _tryGetClient();
     if (client == null) {
       if (mounted) setState(() => _isLoading = false);
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final bays = await _bayRepo.fetchBays();
@@ -175,6 +178,15 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (prev, next) {
+        if (prev != null && next != prev) {
+          _loadOverviewData(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark
         ? AppColors.textPrimaryDark

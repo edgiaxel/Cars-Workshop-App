@@ -8,6 +8,7 @@ import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/admin/presentation/widgets/dispatch_operations_modal.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_operations/data/models/service_order_task_model.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
@@ -211,7 +212,7 @@ class _AdminWorkshopFloorScreenState
     });
   }
 
-  Future<void> _loadFloorData() async {
+  Future<void> _loadFloorData({bool silent = false}) async {
     final client = _tryGetClient();
     if (widget.bayRepository == null && client == null) {
       if (mounted) {
@@ -222,10 +223,12 @@ class _AdminWorkshopFloorScreenState
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final bays = await _bayRepo.fetchBays();
@@ -827,6 +830,19 @@ class _AdminWorkshopFloorScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (prev, next) {
+        if (prev != null && next != prev) {
+          if (widget.initialBays != null) {
+            _refreshOperationsOnly();
+          } else {
+            _loadFloorData(silent: true);
+          }
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor =
         isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;

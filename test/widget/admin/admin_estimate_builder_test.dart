@@ -8,6 +8,8 @@ import 'package:pitmate/features/estimates/data/models/estimate_authorization_mo
 import 'package:pitmate/features/estimates/data/models/estimate_item_model.dart';
 import 'package:pitmate/features/estimates/data/models/estimate_model.dart';
 import 'package:pitmate/features/estimates/data/repositories/estimate_repository.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class _FakeAdminEstimateRepository implements IEstimateRepository {
   @override
@@ -86,6 +88,48 @@ class _FakeAdminEstimateRepository implements IEstimateRepository {
       ),
     );
   }
+}
+
+class _FakeEstimateTemplateRepository implements IServiceTemplateRepository {
+  _FakeEstimateTemplateRepository(this.templates);
+
+  final List<ServiceTemplateModel> templates;
+
+  @override
+  Future<Result<List<ServiceTemplateModel>>> fetchTemplates({
+    bool activeOnly = true,
+  }) async =>
+      Result.success(templates);
+
+  @override
+  Future<Result<ServiceTemplateModel?>> fetchTemplateById(String id) async =>
+      Result.success(templates.where((t) => t.id == id).firstOrNull);
+
+  @override
+  Future<Result<ServiceTemplateModel>> toggleActive({
+    required String templateId,
+    required bool isActive,
+  }) async =>
+      Result.success(templates.first);
+
+  @override
+  Future<Result<ServiceTemplateModel>> upsertTemplate({
+    String? id,
+    String? code,
+    required String name,
+    TemplateKind templateKind = TemplateKind.template,
+    String category = 'general',
+    String? description,
+    int estimatedDurationMinutes = 60,
+    int baseLaborPriceCents = 0,
+    required List<InspectionCheckItem> inspectionItems,
+    List<TemplateEstimateLine> defaultEstimateItems = const [],
+    List<TemplateOperationBlueprint> defaultOperations = const [],
+    List<TemplateQcItem> defaultQcItems = const [],
+    bool isActive = true,
+    int sortOrder = 100,
+  }) async =>
+      Result.success(templates.first);
 }
 
 void main() {
@@ -589,5 +633,122 @@ void main() {
         findsOneWidget,
       );
     });
+  });
+
+  group('AdminEstimateBuilderScreen (M10 Template Quick-Fill)', () {
+    testWidgets(
+      'displays linked template and appends template lines without overwriting manual lines',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final now = DateTime(2026, 12, 9);
+        final templateRepo = _FakeEstimateTemplateRepository([
+          ServiceTemplateModel(
+            id: 'tpl-brake',
+            code: 'TPL-BRAKE',
+            name: 'Brake Service Inspection',
+            templateKind: TemplateKind.template,
+            category: 'brakes',
+            description: 'Pads and hydraulic flush',
+            estimatedDurationMinutes: 45,
+            baseLaborPriceCents: 25000000,
+            inspectionItems: const [
+              InspectionCheckItem(
+                category: 'Brakes & Suspension',
+                itemName: 'Front Brake Pads',
+              ),
+            ],
+            defaultEstimateItems: const [
+              TemplateEstimateLine(
+                itemType: 'part',
+                description: 'Front Brake Pad Set',
+                unitPriceCents: 220000000,
+              ),
+              TemplateEstimateLine(
+                itemType: 'labor',
+                description: 'Brake Fluid Flush Labor',
+                unitPriceCents: 25000000,
+              ),
+              TemplateEstimateLine(
+                itemType: 'part',
+                description: 'Rear Caliper Pin Kit',
+                unitPriceCents: 18000000,
+              ),
+            ],
+            isActive: true,
+            sortOrder: 20,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ]);
+
+        final manualOnlyItem = EstimateItemModel.create(
+          id: 'item-manual-1',
+          estimateId: 'est-1',
+          itemType: EstimateItemType.labor,
+          description: 'Custom Alignment Diagnostic',
+          quantity: 1,
+          unitPriceCents: 30000000,
+        );
+
+        final existingPadItem = EstimateItemModel.create(
+          id: 'item-existing-pad',
+          estimateId: 'est-1',
+          itemType: EstimateItemType.part,
+          description: 'Front Brake Pad Set',
+          quantity: 2,
+          unitPriceCents: 210000000,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              estimateRepositoryProvider.overrideWithValue(
+                _FakeAdminEstimateRepository(),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: AdminEstimateBuilderScreen(
+                serviceOrderId: 'so-test-1',
+                initialEstimate: sampleEstimate,
+                initialItems: [manualOnlyItem, existingPadItem],
+                initialFindings: sampleFindings,
+                initialOrderInfo: {
+                  ...sampleOrderInfo,
+                  'service_template_id': 'tpl-brake',
+                },
+                templateRepository: templateRepo,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('badge_estimate_linked_template')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Brake Service Inspection'), findsWidgets);
+        expect(
+          find.byKey(const Key('banner_apply_template_lines')),
+          findsOneWidget,
+        );
+
+        final applyBtn = find.byKey(const Key('btn_apply_template_lines'));
+        await tester.ensureVisible(applyBtn);
+        await tester.tap(applyBtn);
+        await tester.pumpAndSettle();
+
+        // Manual edit preserved and duplicate description skipped cleanly
+        expect(find.text('Custom Alignment Diagnostic'), findsOneWidget);
+        expect(find.text('Front Brake Pad Set'), findsOneWidget);
+        expect(find.text('Brake Fluid Flush Labor'), findsOneWidget);
+        expect(find.text('Rear Caliper Pin Kit'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

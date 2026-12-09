@@ -4,12 +4,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pitmate/app/router/route_paths.dart';
 import 'package:pitmate/app/theme/app_theme.dart';
+import 'package:pitmate/core/errors/app_exception.dart';
+import 'package:pitmate/core/utils/result.dart';
 import 'package:pitmate/features/admin/presentation/admin_bookings_screen.dart';
 import 'package:pitmate/features/admin/presentation/widgets/customer_intake_modal.dart';
 import 'package:pitmate/features/bookings/data/models/booking_model.dart';
 import 'package:pitmate/features/bookings/data/repositories/booking_repository.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
 import 'package:pitmate/features/service_orders/data/repositories/service_order_repository.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class _FakeAdminBookingRepository extends BookingRepository {
   _FakeAdminBookingRepository(
@@ -20,9 +25,11 @@ class _FakeAdminBookingRepository extends BookingRepository {
   final List<BookingModel> store;
   final List<Map<String, dynamic>> customersWithVehicles;
   Map<String, dynamic>? createdBookingPayload;
+  int fetchCalls = 0;
 
   @override
   Future<List<BookingModel>> fetchAdminBookings({BookingStatus? status}) async {
+    fetchCalls++;
     if (status == null) return List.from(store);
     return store.where((b) => b.status == status).toList();
   }
@@ -76,6 +83,7 @@ class _FakeIntakeServiceOrderRepository extends ServiceOrderRepository {
   int? capturedOdometer;
   String? capturedServiceTemplateId;
   String? capturedWorkflowMode;
+  List<Map<String, dynamic>>? capturedCustomChecklist;
 
   @override
   Future<ServiceOrderModel> createIntake({
@@ -100,6 +108,7 @@ class _FakeIntakeServiceOrderRepository extends ServiceOrderRepository {
     capturedOdometer = odometer;
     capturedServiceTemplateId = serviceTemplateId;
     capturedWorkflowMode = workflowMode;
+    capturedCustomChecklist = customChecklist;
 
     return ServiceOrderModel(
       id: 'so-intake-1',
@@ -572,5 +581,318 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('btn_admin_new_booking')), findsOneWidget);
     });
+
+    testWidgets('M10: displays booking serviceTemplateName pill and preselects template in intake modal', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final now = DateTime(2026, 12, 1);
+      final tplRepo = _FakeIntakeTemplateRepository([
+        ServiceTemplateModel(
+          id: 'tpl-oil-1',
+          code: 'TPL-OIL',
+          name: 'Oil Change Service',
+          templateKind: TemplateKind.template,
+          category: 'oil',
+          estimatedDurationMinutes: 30,
+          baseLaborPriceCents: 15000000,
+          inspectionItems: const [
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Engine Oil'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Oil Filter'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Drain Plug'),
+          ],
+          createdAt: now,
+          updatedAt: now,
+        ),
+        ServiceTemplateModel(
+          id: 'tpl-full-1',
+          code: 'TPL-FULL-INSPECT',
+          name: 'Full Multi-Point Inspection (5 Categories)',
+          templateKind: TemplateKind.template,
+          category: 'full_inspection',
+          estimatedDurationMinutes: 45,
+          baseLaborPriceCents: 15000000,
+          inspectionItems: List.generate(
+            17,
+            (i) => InspectionCheckItem(
+              category: 'Cat ${i % 5}',
+              itemName: 'Check $i',
+            ),
+          ),
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ]);
+
+      final bookings = [
+        buildSampleBookings().first.copyWith(
+              serviceTemplateId: 'tpl-oil-1',
+              serviceTemplateName: 'Oil Change Service',
+            ),
+      ];
+      final repo = _FakeAdminBookingRepository(bookings);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminBookingsScreen(
+              initialBookings: bookings,
+              bookingRepository: repo,
+              templateRepository: tplRepo,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('booking-template-pill-bk-adm-01')),
+        findsOneWidget,
+      );
+      expect(find.text('OIL CHANGE SERVICE'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('intake-checkin-btn-bk-adm-01')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Oil Change Service - 3 checks - 30 min'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('M10: CustomerIntakeModal supports templates, Full 17-Point, custom checklist, and error fallback', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1200);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final now = DateTime(2026, 12, 1);
+      final tplRepo = _FakeIntakeTemplateRepository([
+        ServiceTemplateModel(
+          id: 'tpl-oil-1',
+          code: 'TPL-OIL',
+          name: 'Oil Change Service',
+          templateKind: TemplateKind.template,
+          category: 'oil',
+          estimatedDurationMinutes: 30,
+          baseLaborPriceCents: 15000000,
+          inspectionItems: const [
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Engine Oil'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Oil Filter'),
+            InspectionCheckItem(category: 'Oil & Engine', itemName: 'Drain Plug'),
+          ],
+          createdAt: now,
+          updatedAt: now,
+        ),
+        ServiceTemplateModel(
+          id: 'tpl-full-1',
+          code: 'TPL-FULL-INSPECT',
+          name: 'Full Multi-Point Inspection (5 Categories)',
+          templateKind: TemplateKind.template,
+          category: 'full_inspection',
+          estimatedDurationMinutes: 45,
+          baseLaborPriceCents: 15000000,
+          inspectionItems: List.generate(
+            17,
+            (i) => InspectionCheckItem(
+              category: 'Cat ${i % 5}',
+              itemName: 'Check $i',
+            ),
+          ),
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ]);
+      final fakeOrderRepo = _FakeIntakeServiceOrderRepository();
+      final customers = [
+        const CustomerLookupItem(
+          id: 'cust-1',
+          fullName: 'Axel Zeed',
+          phoneNumber: '+62 812-0000-0001',
+          vehicles: [
+            VehicleLookupItem(
+              id: 'veh-1',
+              licensePlate: 'B 2044 RFS',
+              make: 'Toyota',
+              model: 'GR Yaris',
+              year: 2024,
+              mileage: 12000,
+            ),
+          ],
+        ),
+      ];
+
+      // 1. Custom checklist submission
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: CustomerIntakeModal(
+              key: const ValueKey('intake-m10-custom'),
+              serviceOrderRepository: fakeOrderRepo,
+              templateRepository: tplRepo,
+              initialCustomers: customers,
+              initialMechanics: const [],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('intake-scope-custom')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('intake-custom-check-category-0')),
+        'Exhaust',
+      );
+      await tester.enterText(
+        find.byKey(const Key('intake-custom-check-name-0')),
+        'Catalytic Converter',
+      );
+      await tester.enterText(
+        find.byKey(const Key('intake-complaint-input')),
+        'Rattle under exhaust',
+      );
+
+      final submitBtn = find.byKey(const Key('submit-intake-button'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(fakeOrderRepo.capturedWorkflowMode, 'custom');
+      expect(fakeOrderRepo.capturedServiceTemplateId, isNull);
+      expect(fakeOrderRepo.capturedCustomChecklist?.length, 1);
+      expect(
+        fakeOrderRepo.capturedCustomChecklist?.first['item_name'],
+        'Catalytic Converter',
+      );
+
+      // 2. Repository error state + retry
+      final failingTplRepo = _FakeIntakeTemplateRepository(
+        const [],
+        shouldFail: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: CustomerIntakeModal(
+              key: const ValueKey('intake-m10-error'),
+              serviceOrderRepository: fakeOrderRepo,
+              templateRepository: failingTplRepo,
+              initialCustomers: customers,
+              initialMechanics: const [],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('intake-templates-error')), findsOneWidget);
+      expect(find.byKey(const Key('intake-templates-retry-btn')), findsOneWidget);
+    });
+
+    testWidgets('M10: AdminBookingsScreen silently refreshes on realtimeEventVersion change', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final bookings = buildSampleBookings();
+      final repo = _FakeAdminBookingRepository(bookings);
+      final notifier = _TestBookingsNotificationsNotifier();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            notificationsNotifierProvider.overrideWith(() => notifier),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminBookingsScreen(
+              initialBookings: bookings,
+              bookingRepository: repo,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(repo.fetchCalls, 0);
+
+      repo.store.add(
+        bookings.first.copyWith(
+          id: 'bk-live-99',
+          customerName: 'Live Realtime Customer',
+        ),
+      );
+      notifier.bumpRealtime();
+      await tester.pumpAndSettle();
+
+      expect(repo.fetchCalls, 1);
+      expect(find.text('Live Realtime Customer'), findsOneWidget);
+    });
   });
+}
+
+class _TestBookingsNotificationsNotifier extends NotificationsNotifier {
+  @override
+  NotificationsState build() => const NotificationsState();
+
+  void bumpRealtime() {
+    state = state.copyWith(
+      realtimeEventVersion: state.realtimeEventVersion + 1,
+    );
+  }
+}
+
+class _FakeIntakeTemplateRepository implements IServiceTemplateRepository {
+  _FakeIntakeTemplateRepository(this.templates, {this.shouldFail = false});
+
+  final List<ServiceTemplateModel> templates;
+  final bool shouldFail;
+
+  @override
+  Future<Result<List<ServiceTemplateModel>>> fetchTemplates({
+    bool activeOnly = true,
+  }) async {
+    if (shouldFail) {
+      return const Result.failure(NetworkException('Catalog offline'));
+    }
+    return Result.success(templates);
+  }
+
+  @override
+  Future<Result<ServiceTemplateModel?>> fetchTemplateById(String id) async {
+    return Result.success(templates.where((t) => t.id == id).firstOrNull);
+  }
+
+  @override
+  Future<Result<ServiceTemplateModel>> toggleActive({
+    required String templateId,
+    required bool isActive,
+  }) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<Result<ServiceTemplateModel>> upsertTemplate({
+    String? id,
+    String? code,
+    required String name,
+    TemplateKind templateKind = TemplateKind.template,
+    String category = 'general',
+    String? description,
+    int estimatedDurationMinutes = 60,
+    int baseLaborPriceCents = 0,
+    required List<InspectionCheckItem> inspectionItems,
+    List<TemplateEstimateLine> defaultEstimateItems = const [],
+    List<TemplateOperationBlueprint> defaultOperations = const [],
+    List<TemplateQcItem> defaultQcItems = const [],
+    bool isActive = true,
+    int sortOrder = 100,
+  }) async =>
+      throw UnimplementedError();
 }

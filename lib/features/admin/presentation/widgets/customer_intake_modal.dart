@@ -1,14 +1,43 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
+import 'package:pitmate/core/utils/currency_formatter.dart';
 import 'package:pitmate/features/bookings/data/models/booking_model.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
 import 'package:pitmate/features/service_orders/data/repositories/service_order_repository.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+enum _IntakeScopeTab {
+  focused,
+  packages,
+  full,
+  custom,
+}
+
+class _CustomCheckDraft {
+  _CustomCheckDraft({
+    required String category,
+    required String itemName,
+    this.required = true,
+  })  : categoryController = TextEditingController(text: category),
+        itemNameController = TextEditingController(text: itemName);
+
+  final TextEditingController categoryController;
+  final TextEditingController itemNameController;
+  bool required;
+
+  void dispose() {
+    categoryController.dispose();
+    itemNameController.dispose();
+  }
+}
 
 class CustomerLookupItem {
   const CustomerLookupItem({
@@ -64,8 +93,10 @@ class CustomerIntakeModal extends StatefulWidget {
     this.booking,
     this.initialCustomerId,
     this.initialVehicleId,
+    this.initialTemplateId,
     this.onIntakeCompleted,
     this.serviceOrderRepository,
+    this.templateRepository,
     this.initialCustomers,
     this.initialMechanics,
   });
@@ -73,8 +104,10 @@ class CustomerIntakeModal extends StatefulWidget {
   final BookingModel? booking;
   final String? initialCustomerId;
   final String? initialVehicleId;
+  final String? initialTemplateId;
   final ValueChanged<ServiceOrderModel>? onIntakeCompleted;
   final ServiceOrderRepository? serviceOrderRepository;
+  final IServiceTemplateRepository? templateRepository;
   final List<CustomerLookupItem>? initialCustomers;
   final List<Map<String, dynamic>>? initialMechanics;
 
@@ -83,13 +116,26 @@ class CustomerIntakeModal extends StatefulWidget {
 }
 
 class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
+  static const Color _lightMutedText = Color(0xFF535961);
+  static const Color _lightWarningText = Color(0xFF9A6210);
+
   final _formKey = GlobalKey<FormState>();
   late final ServiceOrderRepository _repo;
+  IServiceTemplateRepository? _templateRepo;
+  bool _didInitTemplates = false;
 
   int _clientMode = 0;
   bool _isLoadingLookups = false;
+  bool _isLoadingTemplates = false;
+  String? _templatesError;
   bool _isSubmitting = false;
   String? _errorMessage;
+
+  List<ServiceTemplateModel> _templates = [];
+  _IntakeScopeTab _scopeTab = _IntakeScopeTab.focused;
+  String? _selectedTemplateId;
+  bool _isCustomizingSelected = false;
+  final List<_CustomCheckDraft> _customCheckRows = [];
 
   List<CustomerLookupItem> _customers = [];
   String? _selectedCustomerId;
@@ -135,6 +181,8 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
       _selectedCustomerId = widget.initialCustomerId;
       _selectedVehicleId = widget.initialVehicleId;
     }
+    _selectedTemplateId =
+        widget.initialTemplateId ?? widget.booking?.serviceTemplateId;
 
     if (widget.initialCustomers != null) {
       _customers = List.from(widget.initialCustomers!);
@@ -143,6 +191,137 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
       _loadLookupData();
     }
   }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didInitTemplates) {
+      _didInitTemplates = true;
+      _templateRepo = widget.templateRepository ?? _resolveTemplateRepository();
+      _loadTemplates();
+    }
+  }
+
+  IServiceTemplateRepository _resolveTemplateRepository() {
+    try {
+      return ProviderScope.containerOf(context, listen: false)
+          .read(serviceTemplateRepositoryProvider);
+    } catch (_) {
+      return ServiceTemplateRepository();
+    }
+  }
+
+  Future<void> _loadTemplates() async {
+    final repo = _templateRepo;
+    if (repo == null) return;
+
+    if (widget.templateRepository == null && _tryGetClient() == null) {
+      if (mounted) {
+        setState(() {
+          _isLoadingTemplates = false;
+          _templatesError = null;
+        });
+      }
+      return;
+    }
+
+    setState(() {
+      _isLoadingTemplates = true;
+      _templatesError = null;
+    });
+
+    final res = await repo.fetchTemplates(activeOnly: true);
+    if (!mounted) return;
+
+    res.when(
+      success: (loaded) {
+        setState(() {
+          _templates = loaded;
+          _isLoadingTemplates = false;
+          _templatesError = null;
+          _applyInitialTemplateSelection();
+        });
+      },
+      failure: (err) {
+        setState(() {
+          _isLoadingTemplates = false;
+          _templatesError = err.message;
+        });
+      },
+    );
+  }
+
+  void _applyInitialTemplateSelection() {
+    final targetId =
+        _selectedTemplateId ?? widget.initialTemplateId ?? widget.booking?.serviceTemplateId;
+    if (targetId == null || targetId.isEmpty) return;
+
+    final match = _templates.where((t) => t.id == targetId).firstOrNull;
+    if (match == null) return;
+
+    _selectedTemplateId = match.id;
+    _isCustomizingSelected = false;
+    if (match.isFullInspection) {
+      _scopeTab = _IntakeScopeTab.full;
+    } else if (match.isPackage) {
+      _scopeTab = _IntakeScopeTab.packages;
+    } else {
+      _scopeTab = _IntakeScopeTab.focused;
+    }
+  }
+
+  void _clearCustomRows() {
+    for (final row in _customCheckRows) {
+      row.dispose();
+    }
+    _customCheckRows.clear();
+  }
+
+  void _seedCustomRows(List<InspectionCheckItem> items) {
+    _clearCustomRows();
+    if (items.isEmpty) {
+      _customCheckRows.add(
+        _CustomCheckDraft(category: 'General', itemName: ''),
+      );
+    } else {
+      for (final item in items) {
+        _customCheckRows.add(
+          _CustomCheckDraft(
+            category: item.category,
+            itemName: item.itemName,
+            required: item.required,
+          ),
+        );
+      }
+    }
+  }
+
+  ServiceTemplateModel? get _selectedTemplate {
+    if (_selectedTemplateId == null) return null;
+    return _templates.where((t) => t.id == _selectedTemplateId).firstOrNull;
+  }
+
+  ServiceTemplateModel? get _fullInspectionTemplate =>
+      _templates.where((t) => t.isFullInspection).firstOrNull;
+
+  List<ServiceTemplateModel> get _focusedTemplates =>
+      _templates.where((t) => !t.isPackage && !t.isFullInspection).toList();
+
+  List<ServiceTemplateModel> get _packageTemplates =>
+      _templates.where((t) => t.isPackage).toList();
+
+  List<InspectionCheckItem> get _validCustomChecks => _customCheckRows
+      .map(
+        (r) => InspectionCheckItem(
+          category: r.categoryController.text.trim().isEmpty
+              ? 'General'
+              : r.categoryController.text.trim(),
+          itemName: r.itemNameController.text.trim(),
+          required: r.required,
+        ),
+      )
+      .where((item) => item.itemName.isNotEmpty)
+      .toList();
 
   void _syncCustomerSelection() {
     if (_customers.isEmpty) {
@@ -177,6 +356,7 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
     _odometerController.dispose();
     _complaintController.dispose();
     _initialNotesController.dispose();
+    _clearCustomRows();
     super.dispose();
   }
 
@@ -341,6 +521,40 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
       return;
     }
 
+    final usingCustomChecklist =
+        _scopeTab == _IntakeScopeTab.custom || _isCustomizingSelected;
+    final customItems = _validCustomChecks;
+    if (usingCustomChecklist && customItems.isEmpty) {
+      setState(() {
+        _errorMessage =
+            'Add at least one custom check item or select a template.';
+      });
+      return;
+    }
+
+    final selectedTpl = _selectedTemplate;
+    String? resolvedTemplateId;
+    String resolvedWorkflowMode = 'scoped';
+    List<Map<String, dynamic>>? resolvedCustomChecklist;
+
+    if (usingCustomChecklist) {
+      resolvedTemplateId =
+          _scopeTab == _IntakeScopeTab.custom ? null : selectedTpl?.id;
+      resolvedWorkflowMode = 'custom';
+      resolvedCustomChecklist = customItems.map((e) => e.toJson()).toList();
+    } else if (_scopeTab == _IntakeScopeTab.full) {
+      final fullTpl = (selectedTpl != null && selectedTpl.isFullInspection)
+          ? selectedTpl
+          : _fullInspectionTemplate;
+      resolvedTemplateId = fullTpl?.id ?? _selectedTemplateId;
+      resolvedWorkflowMode = 'full';
+    } else {
+      resolvedTemplateId =
+          selectedTpl?.id ?? _selectedTemplateId ?? widget.booking?.serviceTemplateId;
+      resolvedWorkflowMode =
+          (selectedTpl?.isFullInspection ?? false) ? 'full' : 'scoped';
+    }
+
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
@@ -402,6 +616,9 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
         initialNotes: notes.isNotEmpty ? notes : null,
         assignedBay: _selectedBay,
         mechanicId: _selectedMechanicId,
+        serviceTemplateId: resolvedTemplateId,
+        workflowMode: resolvedWorkflowMode,
+        customChecklist: resolvedCustomChecklist,
       );
 
       if (mounted) {
@@ -675,6 +892,14 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
                         'Scheduled: ${widget.booking!.bookingDate.year}-${widget.booking!.bookingDate.month.toString().padLeft(2, '0')}-${widget.booking!.bookingDate.day.toString().padLeft(2, '0')} (${widget.booking!.timeSlot})',
                         style: AppTypography.telemetrySmall(color: AppColors.info),
                       ),
+                      if (widget.booking!.serviceTemplateName != null &&
+                          widget.booking!.serviceTemplateName!.trim().isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        StatusBadge.success(
+                          'TEMPLATE: ${widget.booking!.serviceTemplateName!.trim()}',
+                          icon: Icons.layers_outlined,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -851,6 +1076,9 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
                 ],
               ],
 
+              _buildTemplateScopeSection(isDark, textColor),
+              const SizedBox(height: 16),
+
               Text(
                 'PHYSICAL INTAKE INSPECTION',
                 style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
@@ -982,6 +1210,10 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
                 height: 52,
                 child: ElevatedButton.icon(
                   key: const Key('submit-intake-button'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.racingRed,
+                    foregroundColor: Colors.white,
+                  ),
                   onPressed:
                       (_isSubmitting || _isUnconfirmedBooking) ? null : _submitIntake,
                   icon: _isSubmitting
@@ -1005,6 +1237,448 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildTemplateScopeSection(bool isDark, Color textColor) {
+    final mutedColor = isDark ? AppColors.textSecondaryDark : _lightMutedText;
+    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final focused = _focusedTemplates;
+    final packages = _packageTemplates;
+    final fullTpl = _fullInspectionTemplate;
+    final selectedTpl = _selectedTemplate;
+
+    final List<ServiceTemplateModel> visibleOptions;
+    if (_scopeTab == _IntakeScopeTab.focused) {
+      visibleOptions = focused;
+    } else if (_scopeTab == _IntakeScopeTab.packages) {
+      visibleOptions = packages;
+    } else if (_scopeTab == _IntakeScopeTab.full) {
+      visibleOptions = fullTpl != null ? [fullTpl] : const [];
+    } else {
+      visibleOptions = const [];
+    }
+
+    String? summaryLabel;
+    if (_scopeTab == _IntakeScopeTab.custom) {
+      final count = _validCustomChecks.length;
+      summaryLabel = 'Custom Checklist - $count checks';
+    } else if (_isCustomizingSelected && selectedTpl != null) {
+      final count = _validCustomChecks.length;
+      summaryLabel =
+          '${selectedTpl.name} (Customized) - $count checks - ${selectedTpl.estimatedDurationMinutes} min';
+    } else if (_scopeTab == _IntakeScopeTab.full) {
+      final target = (selectedTpl != null && selectedTpl.isFullInspection)
+          ? selectedTpl
+          : fullTpl;
+      if (target != null) {
+        summaryLabel =
+            '${target.name} - ${target.checkCount} checks - ${target.estimatedDurationMinutes} min';
+      } else {
+        summaryLabel = 'Full 17-Point Inspection';
+      }
+    } else if (selectedTpl != null) {
+      summaryLabel =
+          '${selectedTpl.name} - ${selectedTpl.checkCount} checks - ${selectedTpl.estimatedDurationMinutes} min';
+    }
+
+    return PitCard(
+      key: const Key('intake-template-scope-section'),
+      padding: const EdgeInsets.all(12),
+      accentBorderLeft: AppColors.info,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              Text(
+                'INSPECTION SCOPE & SERVICE TEMPLATE',
+                style: AppTypography.labelMedium(
+                  color: textColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (summaryLabel != null)
+                Container(
+                  key: const Key('intake-selected-scope-badge'),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.info.withValues(alpha: 0.14),
+                    borderRadius: AppSpacing.roundedSmall,
+                    border: Border.all(
+                      color: AppColors.info.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    summaryLabel,
+                    style: AppTypography.telemetrySmall(
+                      color: isDark ? AppColors.infoDark : AppColors.info,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ChoiceChip(
+                key: const Key('intake-scope-focused'),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                label: const Text('Focused Templates'),
+                selected: _scopeTab == _IntakeScopeTab.focused,
+                onSelected: _isUnconfirmedBooking
+                    ? null
+                    : (val) {
+                        if (!val) return;
+                        setState(() {
+                          _scopeTab = _IntakeScopeTab.focused;
+                          _isCustomizingSelected = false;
+                          if (_selectedTemplate != null &&
+                              (_selectedTemplate!.isPackage ||
+                                  _selectedTemplate!.isFullInspection)) {
+                            _selectedTemplateId = focused.firstOrNull?.id;
+                          }
+                        });
+                      },
+              ),
+              ChoiceChip(
+                key: const Key('intake-scope-packages'),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                label: const Text('Packages'),
+                selected: _scopeTab == _IntakeScopeTab.packages,
+                onSelected: _isUnconfirmedBooking
+                    ? null
+                    : (val) {
+                        if (!val) return;
+                        setState(() {
+                          _scopeTab = _IntakeScopeTab.packages;
+                          _isCustomizingSelected = false;
+                          if (_selectedTemplate == null ||
+                              !_selectedTemplate!.isPackage) {
+                            _selectedTemplateId = packages.firstOrNull?.id;
+                          }
+                        });
+                      },
+              ),
+              ChoiceChip(
+                key: const Key('intake-scope-full'),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                label: const Text('Full 17-Point'),
+                selected: _scopeTab == _IntakeScopeTab.full,
+                onSelected: _isUnconfirmedBooking
+                    ? null
+                    : (val) {
+                        if (!val) return;
+                        setState(() {
+                          _scopeTab = _IntakeScopeTab.full;
+                          _isCustomizingSelected = false;
+                          _selectedTemplateId = fullTpl?.id;
+                        });
+                      },
+              ),
+              ChoiceChip(
+                key: const Key('intake-scope-custom'),
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                label: const Text('Custom Checklist'),
+                selected: _scopeTab == _IntakeScopeTab.custom,
+                onSelected: _isUnconfirmedBooking
+                    ? null
+                    : (val) {
+                        if (!val) return;
+                        setState(() {
+                          _scopeTab = _IntakeScopeTab.custom;
+                          _isCustomizingSelected = false;
+                          _selectedTemplateId = null;
+                          if (_customCheckRows.isEmpty) {
+                            _seedCustomRows(const []);
+                          }
+                        });
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_isLoadingTemplates)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Center(
+                child: SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    key: Key('intake-templates-loading'),
+                    strokeWidth: 2,
+                    color: AppColors.racingRed,
+                  ),
+                ),
+              ),
+            )
+          else if (_templatesError != null)
+            Container(
+              key: const Key('intake-templates-error'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.12),
+                borderRadius: AppSpacing.roundedSmall,
+                border: Border.all(
+                  color: AppColors.warning.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Catalog unavailable: $_templatesError',
+                    style: AppTypography.bodySmall(
+                      color: isDark ? AppColors.warningDark : _lightWarningText,
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const Key('intake-templates-retry-btn'),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                    ),
+                    onPressed: _loadTemplates,
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('RETRY'),
+                  ),
+                ],
+              ),
+            )
+          else if (_scopeTab != _IntakeScopeTab.custom) ...[
+            if (visibleOptions.isEmpty)
+              Text(
+                'No active catalog items in this category yet. Use Custom Checklist or add items in Service Catalog.',
+                style: AppTypography.bodySmall(color: mutedColor),
+              )
+            else ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: visibleOptions.map((tpl) {
+                  final isSelected = _selectedTemplateId == tpl.id;
+                  return ChoiceChip(
+                    key: Key('intake-template-chip-${tpl.code}'),
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
+                    label: Text(
+                      '${tpl.name} (${tpl.checkCount})',
+                    ),
+                    selected: isSelected,
+                    onSelected: _isUnconfirmedBooking
+                        ? null
+                        : (selected) {
+                            setState(() {
+                              _isCustomizingSelected = false;
+                              _selectedTemplateId = selected ? tpl.id : null;
+                              if (selected &&
+                                  widget.booking == null &&
+                                  _complaintController.text.trim().isEmpty) {
+                                _complaintController.text = tpl.name;
+                              }
+                            });
+                          },
+                  );
+                }).toList(),
+              ),
+              if (selectedTpl != null &&
+                  (_scopeTab == _IntakeScopeTab.full ||
+                      visibleOptions.any((t) => t.id == selectedTpl.id))) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? AppColors.surfaceElevatedDark
+                        : AppColors.surfaceElevatedLight,
+                    borderRadius: AppSpacing.roundedSmall,
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            '${selectedTpl.checkCount} Inspection Checks - ${selectedTpl.estimatedDurationMinutes} min - Base ${CurrencyFormatter.formatIdr(selectedTpl.baseLaborPriceCents)}',
+                            style: AppTypography.telemetrySmall(
+                              color: textColor,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (!_isUnconfirmedBooking)
+                            TextButton.icon(
+                              key: const Key('intake-customize-checks-btn'),
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(44, 44),
+                              ),
+                              onPressed: () {
+                                setState(() {
+                                  if (_isCustomizingSelected) {
+                                    _isCustomizingSelected = false;
+                                  } else {
+                                    _isCustomizingSelected = true;
+                                    _seedCustomRows(selectedTpl.inspectionItems);
+                                  }
+                                });
+                              },
+                              icon: Icon(
+                                _isCustomizingSelected
+                                    ? Icons.restart_alt
+                                    : Icons.tune,
+                                size: 16,
+                              ),
+                              label: Text(
+                                _isCustomizingSelected
+                                    ? 'Reset to Template Checks'
+                                    : 'Customize Checks',
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (!_isCustomizingSelected) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: selectedTpl.inspectionItems
+                              .map(
+                                (item) => Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? AppColors.surfaceDark
+                                        : AppColors.surfaceLight,
+                                    borderRadius: AppSpacing.roundedSmall,
+                                    border: Border.all(color: borderColor),
+                                  ),
+                                  child: Text(
+                                    '${item.category}: ${item.itemName}',
+                                    style: AppTypography.bodySmall(
+                                      color: mutedColor,
+                                    ),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ],
+          if (_scopeTab == _IntakeScopeTab.custom || _isCustomizingSelected) ...[
+            const SizedBox(height: 10),
+            _buildInlineCustomChecklistEditor(isDark, textColor, borderColor),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInlineCustomChecklistEditor(
+    bool isDark,
+    Color textColor,
+    Color borderColor,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ..._customCheckRows.asMap().entries.map((entry) {
+          final idx = entry.key;
+          final row = entry.value;
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: TextField(
+                    key: Key('intake-custom-check-category-$idx'),
+                    controller: row.categoryController,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'Category',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    key: Key('intake-custom-check-name-$idx'),
+                    controller: row.itemNameController,
+                    onChanged: (_) => setState(() {}),
+                    decoration: const InputDecoration(
+                      labelText: 'Check Item *',
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: Key('intake-custom-check-remove-$idx'),
+                  icon: const Icon(
+                    Icons.delete_outline,
+                    color: AppColors.danger,
+                  ),
+                  tooltip: 'Remove Check',
+                  onPressed: _customCheckRows.length <= 1
+                      ? null
+                      : () {
+                          setState(() {
+                            final removed = _customCheckRows.removeAt(idx);
+                            removed.dispose();
+                          });
+                        },
+                ),
+              ],
+            ),
+          );
+        }),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            key: const Key('intake-add-custom-check-btn'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(44, 44),
+            ),
+            onPressed: () {
+              setState(() {
+                _customCheckRows.add(
+                  _CustomCheckDraft(
+                    category: _customCheckRows.isNotEmpty
+                        ? _customCheckRows.last.categoryController.text
+                        : 'General',
+                    itemName: '',
+                  ),
+                );
+              });
+            },
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('Add Check Item'),
+          ),
+        ),
+      ],
     );
   }
 }
