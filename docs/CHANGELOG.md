@@ -22,6 +22,26 @@ Do not record planned functionality as completed.
 
 ---
 
+# [1.8.0-m9] — 2026-12-09
+
+### Added
+- **PostgreSQL Lifecycle State Guards & Floor Coordination (`supabase/migrations/20261209000000_m9_lifecycle_guards_and_floor_coordination.sql`):**
+  - Hardened all 18 workshop workflow RPCs (`create_service_order_intake`, `assign_inspection_mechanic`, `claim_inspection`, `submit_inspection`, `publish_estimate_to_customer`, `authorize_estimate_items`, `dispatch_order_operations`, `start_task_operation`, `complete_task_operation`, `request_task_assistance`, `resolve_task_assistance`, `report_additional_finding`, `update_additional_finding_status`, `request_part_for_task`, `fulfill_part_request`, `reject_part_request`, `consume_and_return_parts`, `get_customer_service_tracking`).
+  - Added supplementary estimate discovery fields (`has_pending_estimate`, `pending_estimate_id`, `pending_estimate_is_supplementary`) to `get_customer_service_tracking`.
+- **Admin Floor Operations & Lifecycle Guard UI (`lib/features/admin/`, `lib/features/quality_control/`):**
+  - Enforced booking verification before check-in on `AdminBookingsScreen` and `CustomerIntakeModal`, plus inspection mechanic assignment at intake (`ASSIGN INSPECTION MECHANIC`) and on `AdminInspectionReviewScreen` (`ASSIGN MECHANIC`).
+  - Added `Floor Assistance Requests` (`ASSIGN HELPER`, `MARK RESOLVED`), `Active Additional Findings` (`MARK REVIEWED`, `OPEN REVIEW / ESTIMATE`, `DISMISS`), and live `DISPATCH SUPPLEMENTARY` vs `REPAIR ACTIVE` bay cards on `AdminWorkshopFloorScreen`.
+  - Locked `DispatchOperationsModal` (`banner_dispatch_already_completed`), `AdminInspectionReviewScreen` (`banner_estimate_locked`), `AdminEstimateBuilderScreen` (`banner_estimate_readonly`), and `AdminQcScreen` (`banner_qc_finalized`) after transitions complete.
+  - Added `Recorded Part Usage & Returns` ledger (`section_part_consumptions`) and terminal-state fulfillment guards on `AdminPartRequestsScreen`, plus Floor Coordination & Inspection Triage alert cards on `AdminOverviewScreen`.
+- **Mechanic & Customer Lifecycle Guards (`lib/features/mechanic/`, `lib/features/bookings/`, `lib/features/customers/`, `lib/features/customer_tracking/`):**
+  - Added explicit `CLAIM & START INSPECTION`, cross-mechanic inspection lock (`banner_inspection_locked_other`), and post-submission read-only lock (`banner_inspection_submitted`) on `InspectionWorkspaceScreen`, plus ownership badges and collapsible Completed sections on `MechanicHomeScreen`.
+  - Enforced completed-task operation lock (`banner_task_completed`), live `TASK ASSISTANCE STATUS` visibility, and strict issued-minus-recorded part usage bounds (`notice_no_unrecorded_parts`) on `OperationWorkspaceScreen`.
+  - Added duplicate active-order booking prevention on `BookServiceScreen`, status/tracker routing on `CustomerAppointmentsScreen`, `EstimateStatus.sent`-only authorization lock on `CustomerEstimateApprovalScreen`, and supplementary estimate prompts + stage guidance banners on `CustomerTrackingScreen`.
+- **Milestone M9 Automated & 3-Role E2E Verification (`test_e2e/m9_final_verification_e2e_test.js`):**
+  - Expanded automated unit/widget test suite to `298/298` passing tests and verified all `9/9` concurrent 3-role Playwright E2E flows against live Supabase (`SO-202612-0012`) with `0` browser JS errors and `0` horizontal overflow on `1280px` and `375px`.
+
+---
+
 # [1.7.0-m8] — 2026-12-02
 
 ### Added

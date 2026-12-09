@@ -59,7 +59,7 @@ flutter build apk --debug
 
 # 5. Playwright CLI Localhost Web E2E Verification
 
-For milestone validation, the orchestrator verifies end-to-end user workflows against a running localhost Flutter Web build using Playwright and automated node scripts (`test_e2e/m7_playwright_test.js` for M7 responsive/recovery matrix, and `test_e2e/m8_full_e2e_test.js` for M8 full 3-role lifecycle E2E):
+For milestone validation, the orchestrator verifies end-to-end user workflows against a running localhost Flutter Web build using Playwright and automated node scripts (`test_e2e/m7_playwright_test.js` for M7 responsive/recovery matrix, `test_e2e/m8_full_e2e_test.js` for M8 full 3-role lifecycle E2E, and `test_e2e/m9_final_verification_e2e_test.js` for M9 final guard & 3-role E2E verification):
 
 ### 5.1 Local Server Startup
 ```bash
@@ -74,10 +74,10 @@ All screens are validated across the following viewports with zero horizontal sc
 | Viewport Category | Width x Height | Status | Notes |
 |---|---|---|---|
 | Compact Mobile | 320px x 640px | **PASSED** | Minimum width (iPhone SE / compact devices). Bottom bar capped at 4 items. |
-| Standard Mobile | 375px x 667px / 812px | **PASSED** | Verified in M7 and M8 across Admin, Mechanic, and Customer views. Zero overflow. |
+| Standard Mobile | 375px x 667px / 812px | **PASSED** | Verified in M7, M8, and M9 across Admin, Mechanic, and Customer views. Zero overflow. |
 | Large Mobile | 425px x 800px | **PASSED** | Large mobile portrait. Cards stack responsively. |
 | Tablet | 768px x 1024px | **PASSED** | Tablet portrait. Top navigation bar with drawer access. |
-| Desktop | 1280px x 800px | **PASSED** | Desktop layout. Persistent role sidebar, full inventory table actions, and printable invoice preview. |
+| Desktop | 1280px x 800px | **PASSED** | Desktop layout. Persistent role sidebar, full inventory table actions, floor coordination cards, and printable invoice preview. |
 
 ### 5.3 M7 Automated Responsive & Auth Suite (`test_e2e/m7_playwright_test.js`)
 ```bash
@@ -115,3 +115,19 @@ Verified across 3 concurrent Playwright browser sessions (Admin, Mechanic 1 -> M
 17. **Flow 17:** Service Reminders (auto-generated + Admin `NEW REMINDER` + `Process Due`), Notification Bell modal, and Customer `COMPLETED SERVICE HISTORY`.
 18. **Flow 18:** Responsive 375px mobile viewport check & 0 uncaught JS errors across all 3 roles.
 
+
+### 5.5 M9 Final 3-Role End-to-End & Guard Verification Suite (`test_e2e/m9_final_verification_e2e_test.js`)
+```bash
+NODE_PATH=/usr/lib/node_modules node test_e2e/m9_final_verification_e2e_test.js
+```
+
+Verified across 4 concurrent Chromium sessions (`Admin`, `Mechanic 1`, `Mechanic 2`, `Customer`) against localhost `build/web` + live Supabase PostgreSQL (`9/9 flows PASSED`, completed order `SO-202612-0012` / vehicle `B 2015 M9`, SKU `M9-OIL-122015`, `0` uncaught JS page errors, `0` horizontal overflow at 1280px & 375px):
+1. **Flow 1 (Setup & Auth):** 4 concurrent sign-ins, fresh vehicle creation, unique SKU + 5L receiving intake, and available bay selection (`Bay 02`).
+2. **Flow 2 (Booking Verification & Intake Guards):** `pending` booking check-in gate (`Verify booking before check-in`) -> `VERIFY / CONFIRM` -> Intake with inspection mechanic assigned (`Max Verstappen`) -> Customer `VIEW REPAIR TRACKER` (Cancel hidden) -> duplicate booking block (`TRACK ACTIVE SERVICE`).
+3. **Flow 3 (Inspection Submission Lock):** Mechanic 5-category inspection + critical finding -> `FINISH & SUBMIT INSPECTION` -> read-only workspace lock (`BACK TO MY QUEUE`).
+4. **Flow 4 (Estimate Finality & Customer Approval):** Admin `+ Labor` -> `Save Draft` -> `Publish to Customer` -> read-only Estimate Builder + Inspection Review duplicate-estimate lock -> Customer authorization + post-approval lock (`Waiting for Workshop Dispatch`).
+5. **Flow 5 (Floor Dispatch Idempotency):** Admin `DISPATCH OPERATIONS` -> `CONFIRM & DISPATCH WORK` -> bay transitions to `REPAIR ACTIVE` hiding duplicate dispatch controls.
+6. **Flow 6 (Mechanic Execution & Coordination Requests):** `START OPERATION` -> `PAUSE`/`RESUME` -> `REQUEST PART` (3L) -> `REPORT ADDITIONAL FINDING` -> `REQUEST ASSISTANCE` with live assistance status card.
+7. **Flow 7 (Admin Floor Coordination & Part Issuance):** Admin `ASSIGN HELPER` (`Sergio Perez`) -> Mech 2 queue visibility -> `MARK RESOLVED` -> Finding `MARK REVIEWED` -> `OPEN REVIEW / ESTIMATE` -> `CREATE SUPPLEMENTARY ESTIMATE` -> Part Requests `ISSUE 3`.
+8. **Flow 8 (Supplementary Dispatch, Bounded Usage & Completion Lock):** Customer supplementary approval -> Admin `DISPATCH SUPPLEMENTARY` -> Mechanic `RECORD USAGE` (`2 consumed, 1 returned`) + `'No unrecorded issued parts'` guard -> checklist completion + `COMPLETE WORK` locking workspace cleanly.
+9. **Flow 9 (Usage Ledger, QC Finality, Billing, Handover & 375px Audit):** Admin `RECORDED PART USAGE & RETURNS` ledger -> QC `PASS ALL 5 CHECKS` & `PASS QUALITY CONTROL` -> Invoice generation -> Customer QRIS `CONFIRM PAYMENT` & export preview close -> Vehicle Handover (`Verify All` + `COMPLETE HANDOVER & FINISH SERVICE`) -> Customer `COMPLETED SERVICE HISTORY` -> 375px viewport audit across Admin, Mechanic, and Customer portals.

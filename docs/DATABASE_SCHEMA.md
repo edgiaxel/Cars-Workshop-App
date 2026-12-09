@@ -37,6 +37,7 @@ Tables and schema migrations are introduced incrementally per milestone based on
 | **M6** | Customer Portal & Notifications | `notifications`, `notification_events`, `maintenance_reminders` | **Implemented & Verified** |
 | **M7** | Integration & Release | Full workflow integration, profile management, responsive viewports (320px-1280px), zero mock validation | **Implemented & Verified** |
 | **M8** | Invoice Export & Lifecycle Hardening | `workshop_settings` branding, `get_invoice_export_payload`, `ensure_customer_record`, `create_additional_inspection`, `mark_mechanic_earning_paid`, `create_maintenance_reminder`, WIB reports, inventory RPC fixes | **Implemented & Verified** |
+| **M9** | Lifecycle Guards & Floor Coordination | State-transition guards across 18 workflow RPCs (`20261209000000`), supplementary tracking flags, helper assistance & finding triage enforcement, bounded part issuance/consumption | **Implemented & Verified** |
 
 ---
 
@@ -1009,3 +1010,25 @@ Introduced via migrations:
 
 
 
+
+
+---
+
+# 10. Milestone M9: Lifecycle State Guards & Floor Coordination
+
+Applied in:
+- `supabase/migrations/20261209000000_m9_lifecycle_guards_and_floor_coordination.sql`
+
+Synchronized across 18 total migrations (`20261122000000`–`20261209000000`).
+
+## 10.1 Enforced Lifecycle & Transactional Guards
+
+1. **Booking & Intake (`public.create_service_order_intake`):** Requires linked bookings to be in `confirmed` status before check-in, prevents duplicate open service orders (`status NOT IN ('completed', 'closed', 'cancelled')`) for the same vehicle, validates bay availability (`NOT IN ('occupied', 'maintenance')`), assigns optional `p_inspection_mechanic_id`, and notifies mechanics/admins via `public._notify_admins`.
+2. **Inspection (`assign_inspection_mechanic`, `claim_inspection`, `submit_inspection`):** Blocks reassignment or re-submission once an inspection is `completed` or `reviewed`, prevents non-admin claiming when assigned to another mechanic, and requires diagnostic findings before submission.
+3. **Estimates (`publish_estimate_to_customer`, `authorize_estimate_items`):** Restricts publishing to non-empty `draft` estimates, prevents duplicate active primary estimates (`sent`, `approved`, `partially_approved`) on the same order while permitting supplementary estimates (`is_supplementary = true`), and rejects re-authorization after an estimate leaves `sent`.
+4. **Dispatch Idempotency (`dispatch_order_operations`):** Validates dispatch eligibility (`inspection_completed`, `estimate_pending`, `estimate_approved`, `in_progress`), rejects no-op duplicate dispatches when all approved `estimate_items` already map to `service_order_tasks.estimate_item_id`, supports partial supplementary dispatch during `in_progress`, and inserts lead/helper `mechanic_assignments` cleanly.
+5. **Workshop Floor & Inventory (`start_task_operation`, `complete_task_operation`, `request_task_assistance`, `resolve_task_assistance`, `report_additional_finding`, `update_additional_finding_status`, `request_part_for_task`, `fulfill_part_request`, `reject_part_request`, `consume_and_return_parts`):**
+   - Enforces prerequisite task completion and checklist completion for task transitions.
+   - Blocks assistance requests, additional findings, part requests, and usage entries on completed tasks or inactive/closed orders.
+   - Validates helper profiles on `resolve_task_assistance` (`accepted` / `resolved`), allowed triage statuses on `update_additional_finding_status` (`reported` / `reviewed` / `estimated` / `resolved` / `dismissed`), terminal status locks + stock bounds on `fulfill_part_request` / `reject_part_request`, and issued-minus-recorded caps + reserved/on-hand checks on `consume_and_return_parts`.
+6. **Customer Tracking (`public.get_customer_service_tracking`):** Adds `has_pending_estimate`, `pending_estimate_id`, and `pending_estimate_is_supplementary` so mid-repair supplementary estimates are surfaced alongside primary estimates.

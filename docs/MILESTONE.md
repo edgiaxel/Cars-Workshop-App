@@ -63,11 +63,12 @@ Customers, mechanics and administrators use one integrated application with role
 - M6 Communication & Customer Portal: Complete (191+ tests passing, live Realtime verified).
 - M7 Integration & Release: Complete (216/216 tests passing, 320px–1280px Playwright E2E verified).
 - M8 Printable Invoice Export, Lifecycle Hardening & Full E2E Audit: Complete (266/266 tests passing, 19/19 concurrent 3-role Playwright E2E flows passing against live Supabase, Web & Android APK built).
-- Next: Production release sign-off / M9 feature extensions.
+- M9 Final Verification Pass, Lifecycle State Guards & Floor Operations Parity: Complete (298/298 unit/widget tests passing, 9/9 concurrent 3-role guard E2E flows passing against live Supabase, Web release built, 18/18 migrations synced).
+- Next: Production deployment sign-off / stakeholder review.
 
 ## Next action
 
-Review M8 deliverables and `docs/HANDOFF_M8.md` for release or next milestone planning.
+Review M9 deliverables and `docs/HANDOFF_M9.md` for production sign-off.
 
 ## Related documents
 
@@ -77,6 +78,7 @@ Review M8 deliverables and `docs/HANDOFF_M8.md` for release or next milestone pl
 - `DATABASE_SCHEMA.md`
 - `TESTING.md`
 - `HANDOFF_M8.md`
+- `HANDOFF_M9.md`
 
 ---
 
@@ -93,6 +95,7 @@ Review M8 deliverables and `docs/HANDOFF_M8.md` for release or next milestone pl
 | M6 | Communication & Customer Portal | Real-time notifications and reminders | Complete |
 | M7 | Integration & Release | Profile editing, 4-item mobile nav, PKCE recovery | Complete |
 | M8 | Refinements, Invoice Export & Full E2E | `Invoice.png` PNG/JPG/Print export, editable PPN, end-to-end fixes & 19-flow 3-role E2E | Complete |
+| M9 | Final Verification Pass & Lifecycle State Guards | Strict PostgreSQL/UI state locks, Admin Floor coordination parity & 9-flow 3-role guard E2E | Complete |
 
 ---
 
@@ -956,15 +959,32 @@ The application passes its defined acceptance and regression tests (216/216 pass
 
 ---
 
+# M9 — Final Verification Pass, Lifecycle State Guards & Floor Operations Parity
+
+**Outcome:** Every stage across Customer, Mechanic, and Admin portals enforces strict backend/PostgreSQL and UI transition guards, exposes complete Admin Floor coordination (assistance helper dispatch, additional findings triage, supplementary dispatch vs active repair state, and part consumption ledger), and passes live 3-role end-to-end Playwright verification.
+
+### Tasks
+
+- [x] Harden 18 workflow RPCs in `supabase/migrations/20261209000000_m9_lifecycle_guards_and_floor_coordination.sql` and expose supplementary estimate tracking fields in `get_customer_service_tracking`.
+- [x] Enforce Admin booking verify-before-intake gate, intake mechanic assignment, Workshop Floor Assistance Requests & Additional Findings triage, Dispatch idempotency (`DISPATCH SUPPLEMENTARY` vs `REPAIR ACTIVE`), terminal part fulfillment caps + `Recorded Part Usage & Returns` ledger, Overview triage alerts, Review duplicate-estimate lock, Estimate Builder draft-only editing, and QC finalized locks.
+- [x] Enforce Mechanic claim-before-edit & submitted inspection locks, completed-task operational lock, live `TASK ASSISTANCE STATUS`, strict issued-minus-recorded `RECORD USAGE` bounds, plus Customer active-order duplicate booking block, tracking guidance banners, supplementary approval routing, and `EstimateStatus.sent`-only approval gates.
+- [x] Expand unit/widget coverage (+32 M9 tests to `298/298` passing) and execute `test_e2e/m9_final_verification_e2e_test.js` (`9/9` flows passing against live Supabase `SO-202612-0012` with `0` JS errors and `0` horizontal overflow at 1280px & 375px).
+
+### M9 Exit Criteria
+
+`flutter analyze --no-pub --no-fatal-infos` (0 errors, 0 warnings), `flutter test --no-pub -r compact` (298/298 passing), `flutter build web --release --no-pub`, `supabase migration list` (18/18 synced), and `NODE_PATH=/usr/lib/node_modules node test_e2e/m9_final_verification_e2e_test.js` (9/9 concurrent 3-role flows passing) all pass cleanly with synchronized canonical docs and `docs/HANDOFF_M9.md`.
+
+---
+
 # 4. Current Focus
 
 ## Current milestone
 
-M8 — Complete (All M0–M8 Milestones Complete).
+M9 — Complete (All M0–M9 Milestones Complete).
 
 ## Why this is next
 
-Release readiness review or M9 scoping.
+Production deployment sign-off / stakeholder review.
 
 ## Dependencies
 
@@ -1034,6 +1054,7 @@ A clean Flutter project that can communicate with the new Supabase environment a
 | 2026-11-20 | Vertical slices defined |
 | 2026-11-20 | Three-stage seed strategy established |
 | 2026-12-02 | Milestone M8 completed and verified across 266 unit/widget tests, 19-flow 3-role Playwright E2E, Web release & Android debug APK builds |
+| 2026-12-09 | Milestone M9 completed and verified across 18/18 PostgreSQL migrations, 298/298 unit/widget tests, Web release build, and 9/9 live 3-role lifecycle-guard Playwright E2E flows |
 
 ---
 
