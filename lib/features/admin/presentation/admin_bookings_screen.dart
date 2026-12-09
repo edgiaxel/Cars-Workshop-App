@@ -303,6 +303,15 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
   }
 
   void _openIntakeModal({BookingModel? booking}) {
+    if (booking != null && booking.status != BookingStatus.confirmed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Verify booking before check-in.'),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -759,8 +768,9 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
     final isPending = booking.status == BookingStatus.pending;
     final isRescheduled = booking.status == BookingStatus.rescheduled;
     final isConfirmed = booking.status == BookingStatus.confirmed;
+    final isCheckedIn = booking.status == BookingStatus.checked_in;
     final canApproveOrReject = isPending || isRescheduled;
-    final canIntake = isConfirmed || isPending || isRescheduled;
+    final canIntake = isConfirmed;
 
     return PitCard(
       accentBorderLeft: _statusAccent(booking.status),
@@ -884,6 +894,40 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
               style: AppTypography.bodySmall(color: AppColors.warning),
             ),
           ],
+          if (canApproveOrReject) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: Key('verify-before-intake-hint-${booking.id}'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.warning.withValues(alpha: 0.10),
+                borderRadius: AppSpacing.roundedSmall,
+                border: Border.all(
+                  color: AppColors.warning.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.verified_user_outlined,
+                    size: 16,
+                    color: AppColors.warning,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Verify booking before check-in',
+                      style: AppTypography.bodySmall(
+                        color: isDark ? AppColors.warningDark : AppColors.warning,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           const Divider(height: 1),
           const SizedBox(height: 8),
@@ -921,7 +965,7 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                   ),
                   onPressed: () => _confirmBooking(booking),
                   icon: const Icon(Icons.check, size: 16),
-                  label: const Text('APPROVE'),
+                  label: const Text('VERIFY / CONFIRM'),
                 ),
               ],
               if (isConfirmed) ...[
@@ -945,6 +989,23 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
                   onPressed: () => _openIntakeModal(booking: booking),
                   icon: const Icon(Icons.login, size: 16),
                   label: const Text('INTAKE CHECK-IN'),
+                ),
+              ],
+              if (isCheckedIn) ...[
+                ElevatedButton.icon(
+                  key: Key('view-floor-btn-${booking.id}'),
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                    backgroundColor: AppColors.info,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () {
+                    if (GoRouter.maybeOf(context) != null) {
+                      context.go(RoutePaths.adminWorkshopFloor);
+                    }
+                  },
+                  icon: const Icon(Icons.garage_outlined, size: 16),
+                  label: const Text('VIEW FLOOR'),
                 ),
               ],
             ],

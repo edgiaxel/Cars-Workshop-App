@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:pitmate/app/router/route_paths.dart';
 import 'package:pitmate/app/theme/app_theme.dart';
 import 'package:pitmate/features/admin/presentation/admin_bookings_screen.dart';
+import 'package:pitmate/features/admin/presentation/widgets/customer_intake_modal.dart';
 import 'package:pitmate/features/bookings/data/models/booking_model.dart';
 import 'package:pitmate/features/bookings/data/repositories/booking_repository.dart';
+import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
+import 'package:pitmate/features/service_orders/data/repositories/service_order_repository.dart';
 
 class _FakeAdminBookingRepository extends BookingRepository {
   _FakeAdminBookingRepository(
@@ -60,6 +65,51 @@ class _FakeAdminBookingRepository extends BookingRepository {
     final updated = store[idx].copyWith(status: status, adminNotes: adminNotes);
     store[idx] = updated;
     return updated;
+  }
+}
+
+class _FakeIntakeServiceOrderRepository extends ServiceOrderRepository {
+  String? capturedCustomerId;
+  String? capturedVehicleId;
+  String? capturedBookingId;
+  String? capturedMechanicId;
+  int? capturedOdometer;
+
+  @override
+  Future<ServiceOrderModel> createIntake({
+    required String customerId,
+    required String vehicleId,
+    required int odometer,
+    required String customerComplaint,
+    String intakeType = 'walk_in',
+    String? bookingId,
+    String? fuelLevel,
+    String? initialNotes,
+    String assignedBay = 'Bay 01',
+    String? mechanicId,
+  }) async {
+    capturedCustomerId = customerId;
+    capturedVehicleId = vehicleId;
+    capturedBookingId = bookingId;
+    capturedMechanicId = mechanicId;
+    capturedOdometer = odometer;
+
+    return ServiceOrderModel(
+      id: 'so-intake-1',
+      orderNumber: 'SO-2026-0991',
+      customerId: customerId,
+      vehicleId: vehicleId,
+      bookingId: bookingId,
+      intakeType: intakeType,
+      odometer: odometer,
+      customerComplaint: customerComplaint,
+      fuelLevel: fuelLevel,
+      initialNotes: initialNotes,
+      status: 'inspection_pending',
+      assignedBay: assignedBay,
+      createdAt: DateTime(2026, 12, 1),
+      updatedAt: DateTime(2026, 12, 1),
+    );
   }
 }
 
@@ -184,6 +234,110 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Booking for Bambang Soediro confirmed.'), findsOneWidget);
+      expect(find.byKey(const Key('intake-checkin-btn-bk-adm-02')), findsOneWidget);
+    });
+
+    testWidgets('verify-before-intake guard blocks intake on pending and rescheduled bookings until confirmed', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final bookings = [
+        ...buildSampleBookings(),
+        BookingModel(
+          id: 'bk-adm-04',
+          customerId: 'cust-4',
+          vehicleId: 'veh-4',
+          bookingDate: DateTime(2026, 11, 28),
+          timeSlot: '15:00 - 17:00',
+          serviceType: 'Oil Service',
+          status: BookingStatus.rescheduled,
+          createdAt: DateTime(2026, 11, 20),
+          updatedAt: DateTime(2026, 11, 20),
+          customerName: 'Dina Kusuma',
+          customerPhone: '+62 812-0000-0004',
+          vehiclePlate: 'B 4411 KSM',
+          vehicleMake: 'Mazda',
+          vehicleModel: 'CX-5',
+        ),
+      ];
+      final repo = _FakeAdminBookingRepository(bookings);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminBookingsScreen(
+              initialBookings: bookings,
+              bookingRepository: repo,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Confirmed booking exposes INTAKE CHECK-IN
+      expect(find.byKey(const Key('intake-checkin-btn-bk-adm-01')), findsOneWidget);
+
+      // Pending and rescheduled bookings hide INTAKE CHECK-IN and show hint + Verify / Confirm
+      expect(find.byKey(const Key('intake-checkin-btn-bk-adm-02')), findsNothing);
+      expect(find.byKey(const Key('intake-checkin-btn-bk-adm-04')), findsNothing);
+      expect(find.byKey(const Key('verify-before-intake-hint-bk-adm-02')), findsOneWidget);
+      expect(find.byKey(const Key('verify-before-intake-hint-bk-adm-04')), findsOneWidget);
+      expect(find.text('Verify booking before check-in'), findsNWidgets(2));
+      expect(find.text('VERIFY / CONFIRM'), findsNWidgets(2));
+    });
+
+    testWidgets('checked_in booking hides Confirm/Reject/Intake and navigates to Workshop Floor on VIEW FLOOR', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final bookings = buildSampleBookings();
+      final repo = _FakeAdminBookingRepository(bookings);
+      final router = GoRouter(
+        initialLocation: RoutePaths.adminBookings,
+        routes: [
+          GoRoute(
+            path: RoutePaths.adminBookings,
+            builder: (_, _) => AdminBookingsScreen(
+              initialBookings: bookings,
+              bookingRepository: repo,
+            ),
+          ),
+          GoRoute(
+            path: RoutePaths.adminWorkshopFloor,
+            builder: (_, _) => const Scaffold(
+              body: Center(child: Text('FLOOR_ROUTE_TARGET')),
+            ),
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp.router(
+            theme: AppTheme.lightTheme,
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('approve-booking-btn-bk-adm-03')), findsNothing);
+      expect(find.byKey(const Key('reject-booking-btn-bk-adm-03')), findsNothing);
+      expect(find.byKey(const Key('reschedule-booking-btn-bk-adm-03')), findsNothing);
+      expect(find.byKey(const Key('intake-checkin-btn-bk-adm-03')), findsNothing);
+
+      final viewFloorBtn = find.byKey(const Key('view-floor-btn-bk-adm-03'));
+      expect(viewFloorBtn, findsOneWidget);
+      await tester.ensureVisible(viewFloorBtn);
+      await tester.tap(viewFloorBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('FLOOR_ROUTE_TARGET'), findsOneWidget);
     });
 
     testWidgets('rejects booking with specified reason', (tester) async {
@@ -229,7 +383,82 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('BOOKING INTAKE CHECK-IN'), findsOneWidget);
+      expect(find.byKey(const Key('intake-mechanic-dropdown')), findsOneWidget);
       expect(find.byKey(const Key('submit-intake-button')), findsOneWidget);
+    });
+
+    testWidgets('CustomerIntakeModal assigns inspection mechanic and blocks unconfirmed booking', (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final bookings = buildSampleBookings();
+      final pendingBooking = bookings[1];
+      final confirmedBooking = bookings[0];
+      final fakeOrderRepo = _FakeIntakeServiceOrderRepository();
+
+      // Part 1: Pending booking is blocked inside modal
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: CustomerIntakeModal(
+              key: const ValueKey('intake-modal-pending'),
+              booking: pendingBooking,
+              serviceOrderRepository: fakeOrderRepo,
+              initialCustomers: const [],
+              initialMechanics: const [
+                {'id': 'mech-1', 'full_name': 'Charles Leclerc'},
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('intake-booking-unverified-banner')), findsOneWidget);
+      final blockedSubmit = tester.widget<ElevatedButton>(
+        find.byKey(const Key('submit-intake-button')),
+      );
+      expect(blockedSubmit.onPressed, isNull);
+
+      // Part 2: Confirmed booking allows selecting mechanicId and forwards it to createIntake
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: CustomerIntakeModal(
+              key: const ValueKey('intake-modal-confirmed'),
+              booking: confirmedBooking,
+              serviceOrderRepository: fakeOrderRepo,
+              initialCustomers: const [],
+              initialMechanics: const [
+                {'id': 'mech-1', 'full_name': 'Charles Leclerc'},
+                {'id': 'mech-2', 'full_name': 'Carlos Sainz'},
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byKey(const Key('intake-odometer-input')), '24500');
+      final mechDropdown = find.byKey(const Key('intake-mechanic-dropdown'));
+      await tester.ensureVisible(mechDropdown);
+      await tester.tap(mechDropdown);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Carlos Sainz').last);
+      await tester.pumpAndSettle();
+
+      final submitBtn = find.byKey(const Key('submit-intake-button'));
+      await tester.ensureVisible(submitBtn);
+      await tester.tap(submitBtn);
+      await tester.pumpAndSettle();
+
+      expect(fakeOrderRepo.capturedBookingId, confirmedBooking.id);
+      expect(fakeOrderRepo.capturedMechanicId, 'mech-2');
+      expect(fakeOrderRepo.capturedOdometer, 24500);
     });
 
     testWidgets('opens Walk-in Intake Modal via action button', (tester) async {
@@ -250,6 +479,7 @@ void main() {
       expect(find.text('WORKSHOP VEHICLE INTAKE'), findsOneWidget);
       expect(find.byKey(const Key('intake-mode-registered')), findsOneWidget);
       expect(find.byKey(const Key('intake-mode-walk-in')), findsOneWidget);
+      expect(find.byKey(const Key('intake-mechanic-dropdown')), findsOneWidget);
     });
 
     testWidgets('Admin NEW BOOKING sheet creates booking for existing customer and auto-loads vehicles', (tester) async {

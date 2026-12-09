@@ -67,6 +67,7 @@ class CustomerIntakeModal extends StatefulWidget {
     this.onIntakeCompleted,
     this.serviceOrderRepository,
     this.initialCustomers,
+    this.initialMechanics,
   });
 
   final BookingModel? booking;
@@ -75,6 +76,7 @@ class CustomerIntakeModal extends StatefulWidget {
   final ValueChanged<ServiceOrderModel>? onIntakeCompleted;
   final ServiceOrderRepository? serviceOrderRepository;
   final List<CustomerLookupItem>? initialCustomers;
+  final List<Map<String, dynamic>>? initialMechanics;
 
   @override
   State<CustomerIntakeModal> createState() => _CustomerIntakeModalState();
@@ -94,6 +96,9 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
   List<VehicleLookupItem> _customerVehicles = [];
   String? _selectedVehicleId;
 
+  List<Map<String, dynamic>> _mechanics = [];
+  String? _selectedMechanicId;
+
   final _guestNameController = TextEditingController();
   final _guestPhoneController = TextEditingController();
   final _guestPlateController = TextEditingController();
@@ -110,10 +115,16 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
 
   static const List<String> _fuelLevels = ['1/4', '1/2', '3/4', 'Full'];
 
+  bool get _isUnconfirmedBooking =>
+      widget.booking != null && widget.booking!.status != BookingStatus.confirmed;
+
   @override
   void initState() {
     super.initState();
     _repo = widget.serviceOrderRepository ?? ServiceOrderRepository();
+    if (widget.initialMechanics != null) {
+      _mechanics = List<Map<String, dynamic>>.from(widget.initialMechanics!);
+    }
 
     if (widget.booking != null) {
       _complaintController.text =
@@ -177,6 +188,21 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
     }
   }
 
+  Future<List<Map<String, dynamic>>> _loadMechanicsSafely(
+    SupabaseClient client,
+  ) async {
+    try {
+      final mechRes = await client
+          .from('profiles')
+          .select('id, full_name, phone_number')
+          .eq('role', 'mechanic')
+          .order('full_name', ascending: true);
+      return List<Map<String, dynamic>>.from(mechRes as List);
+    } catch (_) {
+      return List<Map<String, dynamic>>.from(_mechanics);
+    }
+  }
+
   Future<void> _loadLookupData() async {
     final client = _tryGetClient();
     if (client == null) {
@@ -200,6 +226,8 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
           .map((row) => (row['name'] as String?) ?? 'Bay ${row['bay_number']}')
           .toList();
 
+      final loadedMechanics = await _loadMechanicsSafely(client);
+
       if (widget.booking != null) {
         final vehRow = await client
             .from('vehicles')
@@ -210,6 +238,11 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
 
         if (mounted) {
           setState(() {
+            _mechanics = loadedMechanics;
+            if (_selectedMechanicId != null &&
+                !_mechanics.any((m) => m['id'] == _selectedMechanicId)) {
+              _selectedMechanicId = null;
+            }
             _bayOptions = ['Unassigned', ...availableBays];
             _selectedBay =
                 availableBays.isNotEmpty ? availableBays.first : 'Unassigned';
@@ -252,6 +285,11 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
       if (mounted) {
         setState(() {
           _customers = loaded;
+          _mechanics = loadedMechanics;
+          if (_selectedMechanicId != null &&
+              !_mechanics.any((m) => m['id'] == _selectedMechanicId)) {
+            _selectedMechanicId = null;
+          }
           _bayOptions = ['Unassigned', ...availableBays];
           _selectedBay =
               availableBays.isNotEmpty ? availableBays.first : 'Unassigned';
@@ -285,6 +323,13 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
   }
 
   Future<void> _submitIntake() async {
+    if (_isUnconfirmedBooking) {
+      setState(() {
+        _errorMessage =
+            'Verify booking before check-in. Only confirmed bookings can proceed to intake.';
+      });
+      return;
+    }
     if (!_formKey.currentState!.validate() || _isSubmitting) return;
 
     final isBooking = widget.booking != null;
@@ -356,6 +401,7 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
         fuelLevel: _selectedFuelLevel,
         initialNotes: notes.isNotEmpty ? notes : null,
         assignedBay: _selectedBay,
+        mechanicId: _selectedMechanicId,
       );
 
       if (mounted) {
@@ -374,6 +420,11 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
   }
 
   void _showSuccessDialog(ServiceOrderModel serviceOrder) {
+    final selectedMechName = _mechanics
+        .where((m) => m['id'] == _selectedMechanicId)
+        .map((m) => m['full_name'] as String?)
+        .firstOrNull;
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -404,33 +455,39 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'SERVICE ORDER NUMBER',
-                        style: AppTypography.telemetrySmall(
-                          color: AppColors.textSecondaryLight,
-                          fontWeight: FontWeight.w700,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'SERVICE ORDER NUMBER',
+                          style: AppTypography.telemetrySmall(
+                            color: AppColors.textSecondaryLight,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        serviceOrder.orderNumber,
-                        key: const Key('service-order-number-display'),
-                        style: AppTypography.headlineSmall(
-                          color: AppColors.racingRed,
+                        const SizedBox(height: 2),
+                        Text(
+                          serviceOrder.orderNumber,
+                          key: const Key('service-order-number-display'),
+                          style: AppTypography.headlineSmall(
+                            color: AppColors.racingRed,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   StatusBadge.inProgress('INSPECTION QUEUED'),
                 ],
               ),
             ),
             const SizedBox(height: 12),
             Text(
-              'Assigned: ${serviceOrder.assignedBay ?? _selectedBay}\nOdometer: ${serviceOrder.odometer} KM\nFuel: $_selectedFuelLevel',
+              'Assigned: ${serviceOrder.assignedBay ?? _selectedBay}\n'
+              'Odometer: ${serviceOrder.odometer} KM\n'
+              'Fuel: $_selectedFuelLevel\n'
+              'Inspection Mechanic: ${selectedMechName ?? "Unassigned (Claim on Floor)"}',
               style: AppTypography.telemetrySmall(),
             ),
           ],
@@ -541,8 +598,44 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
               ],
 
               if (isBooking) ...[
+                if (_isUnconfirmedBooking) ...[
+                  Container(
+                    key: const Key('intake-booking-unverified-banner'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.warning.withValues(alpha: 0.14),
+                      borderRadius: AppSpacing.roundedSmall,
+                      border: Border.all(
+                        color: AppColors.warning.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.lock_outline,
+                          size: 18,
+                          color: AppColors.warning,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Verify booking before check-in. Only confirmed bookings can proceed to intake.',
+                            style: AppTypography.bodySmall(
+                              color: isDark
+                                  ? AppColors.warningDark
+                                  : AppColors.warning,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 PitCard(
-                  accentBorderLeft: AppColors.info,
+                  accentBorderLeft:
+                      _isUnconfirmedBooking ? AppColors.warning : AppColors.info,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -553,9 +646,13 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
                         runSpacing: 4,
                         children: [
                           Text(
-                            'CONFIRMED APPOINTMENT',
+                            _isUnconfirmedBooking
+                                ? 'UNVERIFIED BOOKING (${widget.booking!.status.label.toUpperCase()})'
+                                : 'CONFIRMED APPOINTMENT',
                             style: AppTypography.telemetrySmall(
-                              color: AppColors.info,
+                              color: _isUnconfirmedBooking
+                                  ? AppColors.warning
+                                  : AppColors.info,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -833,9 +930,41 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
                 items: _bayOptions
                     .map((b) => DropdownMenuItem(value: b, child: Text(b)))
                     .toList(),
-                onChanged: (val) {
-                  if (val != null) setState(() => _selectedBay = val);
-                },
+                onChanged: _isUnconfirmedBooking
+                    ? null
+                    : (val) {
+                        if (val != null) setState(() => _selectedBay = val);
+                      },
+              ),
+              const SizedBox(height: 12),
+
+              DropdownButtonFormField<String?>(
+                key: const Key('intake-mechanic-dropdown'),
+                isExpanded: true,
+                initialValue: _mechanics.any((m) => m['id'] == _selectedMechanicId)
+                    ? _selectedMechanicId
+                    : null,
+                decoration: const InputDecoration(
+                  labelText: 'ASSIGN INSPECTION MECHANIC',
+                  prefixIcon: Icon(Icons.engineering_outlined),
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Unassigned (Claim on Floor)'),
+                  ),
+                  ..._mechanics.map((m) {
+                    final id = (m['id'] as String?) ?? '';
+                    final name = (m['full_name'] as String?) ?? 'Mechanic';
+                    return DropdownMenuItem<String?>(
+                      value: id,
+                      child: Text(name, overflow: TextOverflow.ellipsis),
+                    );
+                  }),
+                ],
+                onChanged: _isUnconfirmedBooking
+                    ? null
+                    : (val) => setState(() => _selectedMechanicId = val),
               ),
               const SizedBox(height: 12),
 
@@ -853,7 +982,8 @@ class _CustomerIntakeModalState extends State<CustomerIntakeModal> {
                 height: 52,
                 child: ElevatedButton.icon(
                   key: const Key('submit-intake-button'),
-                  onPressed: _isSubmitting ? null : _submitIntake,
+                  onPressed:
+                      (_isSubmitting || _isUnconfirmedBooking) ? null : _submitIntake,
                   icon: _isSubmitting
                       ? const SizedBox(
                           width: 20,

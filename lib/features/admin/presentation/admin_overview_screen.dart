@@ -17,7 +17,16 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Admin Workshop Overview Screen backed by live Supabase telemetry.
 class AdminOverviewScreen extends ConsumerStatefulWidget {
-  const AdminOverviewScreen({super.key});
+  const AdminOverviewScreen({
+    super.key,
+    this.initialPendingAssistanceCount,
+    this.initialActiveFindingsCount,
+    this.initialUnassignedInspectionsCount,
+  });
+
+  final int? initialPendingAssistanceCount;
+  final int? initialActiveFindingsCount;
+  final int? initialUnassignedInspectionsCount;
 
   @override
   ConsumerState<AdminOverviewScreen> createState() =>
@@ -36,10 +45,16 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
   int _qcPendingCount = 0;
   int _pendingBookingsCount = 0;
   int _pendingPartRequestsCount = 0;
+  int _pendingAssistanceCount = 0;
+  int _activeFindingsCount = 0;
+  int _unassignedInspectionsCount = 0;
 
   @override
   void initState() {
     super.initState();
+    _pendingAssistanceCount = widget.initialPendingAssistanceCount ?? 0;
+    _activeFindingsCount = widget.initialActiveFindingsCount ?? 0;
+    _unassignedInspectionsCount = widget.initialUnassignedInspectionsCount ?? 0;
     _loadOverviewData();
   }
 
@@ -48,6 +63,15 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
       return Supabase.instance.client;
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<int> _safeCountQuery(Future<List<dynamic>> Function() run) async {
+    try {
+      final res = await run();
+      return res.length;
+    } catch (_) {
+      return 0;
     }
   }
 
@@ -78,6 +102,29 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
           .select('id')
           .eq('status', 'pending');
 
+      final pendingAssistance = await _safeCountQuery(() async {
+        final r = await client
+            .from('task_assistance_requests')
+            .select('id')
+            .eq('status', 'pending');
+        return r as List;
+      });
+      final activeFindings = await _safeCountQuery(() async {
+        final r = await client
+            .from('service_order_additional_findings')
+            .select('id')
+            .inFilter('status', ['reported', 'reviewed']);
+        return r as List;
+      });
+      final unassignedInspections = await _safeCountQuery(() async {
+        final r = await client
+            .from('inspections')
+            .select('id')
+            .isFilter('mechanic_id', null)
+            .inFilter('status', ['assigned', 'in_progress']);
+        return r as List;
+      });
+
       final orders = (ordersRes as List).cast<Map<String, dynamic>>();
       final inProgress = orders
           .where((o) => o['status'] == 'in_progress' || o['status'] == 'estimate_approved')
@@ -95,6 +142,9 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
           _qcPendingCount = qcPending;
           _pendingBookingsCount = (bookingsRes as List).length;
           _pendingPartRequestsCount = (partReqRes as List).length;
+          _pendingAssistanceCount = pendingAssistance;
+          _activeFindingsCount = activeFindings;
+          _unassignedInspectionsCount = unassignedInspections;
           _isLoading = false;
         });
       }
@@ -105,6 +155,12 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
           _isLoading = false;
         });
       }
+    }
+  }
+
+  void _navigateToRoute(String route) {
+    if (GoRouter.maybeOf(context) != null) {
+      context.go(route);
     }
   }
 
@@ -540,6 +596,176 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
                             Expanded(child: kpi3),
                             const SizedBox(width: 12),
                             Expanded(child: kpi4),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 16),
+
+                    Text(
+                      'FLOOR COORDINATION & INSPECTION TRIAGE',
+                      style: AppTypography.headlineSmall(color: textColor),
+                    ),
+                    const SizedBox(height: 10),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final isNarrow = constraints.maxWidth < 640;
+                        final muted = isDark
+                            ? AppColors.textSecondaryDark
+                            : AppColors.textSecondaryLight;
+
+                        final assistCard = PitCard(
+                          key: const Key('card_overview_assistance_alerts'),
+                          padding: const EdgeInsets.all(14),
+                          accentBorderLeft: _pendingAssistanceCount > 0
+                              ? AppColors.warning
+                              : AppColors.success,
+                          onTap: () =>
+                              _navigateToRoute(RoutePaths.adminWorkshopFloor),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Icon(
+                                    Icons.support_agent_outlined,
+                                    color: AppColors.warning,
+                                    size: 20,
+                                  ),
+                                  _pendingAssistanceCount > 0
+                                      ? StatusBadge.warning(
+                                          '$_pendingAssistanceCount PENDING',
+                                        )
+                                      : StatusBadge.success('0 PENDING'),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'ASSISTANCE REQUESTS',
+                                style: AppTypography.labelMedium(
+                                  color: textColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Assign helper or resolve on floor',
+                                style: AppTypography.bodySmall(color: muted),
+                              ),
+                            ],
+                          ),
+                        );
+
+                        final findingsCard = PitCard(
+                          key: const Key('card_overview_findings_alerts'),
+                          padding: const EdgeInsets.all(14),
+                          accentBorderLeft: _activeFindingsCount > 0
+                              ? AppColors.danger
+                              : AppColors.success,
+                          onTap: () =>
+                              _navigateToRoute(RoutePaths.adminWorkshopFloor),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Icon(
+                                    Icons.report_problem_outlined,
+                                    color: AppColors.danger,
+                                    size: 20,
+                                  ),
+                                  _activeFindingsCount > 0
+                                      ? StatusBadge.danger(
+                                          '$_activeFindingsCount ACTIVE',
+                                        )
+                                      : StatusBadge.success('0 ACTIVE'),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'ADDITIONAL FINDINGS',
+                                style: AppTypography.labelMedium(
+                                  color: textColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Mid-repair issues awaiting triage',
+                                style: AppTypography.bodySmall(color: muted),
+                              ),
+                            ],
+                          ),
+                        );
+
+                        final unassignedCard = PitCard(
+                          key: const Key('card_overview_unassigned_inspections'),
+                          padding: const EdgeInsets.all(14),
+                          accentBorderLeft: _unassignedInspectionsCount > 0
+                              ? AppColors.info
+                              : AppColors.success,
+                          onTap: () =>
+                              _navigateToRoute(RoutePaths.adminInspectionReview),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Icon(
+                                    Icons.assignment_ind_outlined,
+                                    color: AppColors.info,
+                                    size: 20,
+                                  ),
+                                  _unassignedInspectionsCount > 0
+                                      ? StatusBadge.info(
+                                          '$_unassignedInspectionsCount UNASSIGNED',
+                                        )
+                                      : StatusBadge.success('0 UNASSIGNED'),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'UNASSIGNED INSPECTIONS',
+                                style: AppTypography.labelMedium(
+                                  color: textColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Assign inspection mechanic',
+                                style: AppTypography.bodySmall(color: muted),
+                              ),
+                            ],
+                          ),
+                        );
+
+                        if (isNarrow) {
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              assistCard,
+                              const SizedBox(height: 10),
+                              findingsCard,
+                              const SizedBox(height: 10),
+                              unassignedCard,
+                            ],
+                          );
+                        }
+
+                        return Row(
+                          children: [
+                            Expanded(child: assistCard),
+                            const SizedBox(width: 12),
+                            Expanded(child: findingsCard),
+                            const SizedBox(width: 12),
+                            Expanded(child: unassignedCard),
                           ],
                         );
                       },

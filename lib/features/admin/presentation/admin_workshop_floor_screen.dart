@@ -9,6 +9,8 @@ import 'package:pitmate/features/admin/presentation/widgets/dispatch_operations_
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
+import 'package:pitmate/features/service_operations/data/models/service_order_task_model.dart';
+import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
 import 'package:pitmate/features/service_orders/data/repositories/service_order_repository.dart';
 import 'package:pitmate/features/workshop/data/models/workshop_bay_model.dart';
@@ -24,14 +26,24 @@ class AdminWorkshopFloorScreen extends ConsumerStatefulWidget {
     super.key,
     this.bayRepository,
     this.orderRepository,
+    this.operationsRepository,
     this.initialBays,
     this.initialOrders,
+    this.initialAssistanceRequests,
+    this.initialAdditionalFindings,
+    this.initialMechanics,
+    this.initialUndispatchedOrderIds,
   });
 
   final WorkshopBayRepository? bayRepository;
   final ServiceOrderRepository? orderRepository;
+  final ServiceOperationsRepository? operationsRepository;
   final List<WorkshopBayModel>? initialBays;
   final List<ServiceOrderModel>? initialOrders;
+  final List<TaskAssistanceRequestModel>? initialAssistanceRequests;
+  final List<AdditionalFindingModel>? initialAdditionalFindings;
+  final List<Map<String, dynamic>>? initialMechanics;
+  final Set<String>? initialUndispatchedOrderIds;
 
   @override
   ConsumerState<AdminWorkshopFloorScreen> createState() =>
@@ -42,13 +54,19 @@ class _AdminWorkshopFloorScreenState
     extends ConsumerState<AdminWorkshopFloorScreen> {
   late final WorkshopBayRepository _bayRepo;
   late final ServiceOrderRepository _orderRepo;
+  late final ServiceOperationsRepository _opsRepo;
 
   List<WorkshopBayModel> _bays = [];
   List<ServiceOrderModel> _allActiveOrders = [];
   List<ServiceOrderModel> _unassignedOrders = [];
+  List<TaskAssistanceRequestModel> _assistanceRequests = [];
+  List<AdditionalFindingModel> _additionalFindings = [];
+  List<Map<String, dynamic>> _mechanics = [];
+  Set<String> _undispatchedOrderIds = {};
   bool _isLoading = true;
   bool _isInitializingBays = false;
   final Set<String> _togglingBayIds = {};
+  final Set<String> _mutatingItemIds = {};
   String? _errorMessage;
 
   @override
@@ -56,11 +74,25 @@ class _AdminWorkshopFloorScreenState
     super.initState();
     _bayRepo = widget.bayRepository ?? WorkshopBayRepository();
     _orderRepo = widget.orderRepository ?? ServiceOrderRepository();
+    _opsRepo = widget.operationsRepository ?? ServiceOperationsRepository();
     if (widget.initialBays != null) {
       _bays = List.from(widget.initialBays!);
       _allActiveOrders = List.from(widget.initialOrders ?? const []);
+      _assistanceRequests = List.from(
+        widget.initialAssistanceRequests ?? const [],
+      );
+      _additionalFindings = List.from(
+        widget.initialAdditionalFindings ?? const [],
+      );
+      _mechanics = List.from(widget.initialMechanics ?? const []);
+      _undispatchedOrderIds = Set.from(
+        widget.initialUndispatchedOrderIds ?? const {},
+      );
       _recomputeUnassignedOrders();
       _isLoading = false;
+      if (widget.operationsRepository != null || _tryGetClient() != null) {
+        _refreshOperationsOnly();
+      }
     } else {
       _loadFloorData();
     }
@@ -88,6 +120,97 @@ class _AdminWorkshopFloorScreenState
     }
   }
 
+  Future<Set<String>> _fetchUndispatchedOrderIds(
+    SupabaseClient client,
+    List<String> inProgressOrderIds,
+  ) async {
+    if (inProgressOrderIds.isEmpty) return const {};
+
+    final estRes = await client
+        .from('estimates')
+        .select('id, service_order_id')
+        .inFilter('service_order_id', inProgressOrderIds)
+        .inFilter('status', ['approved', 'partially_approved']);
+    final estRows = (estRes as List).cast<Map<String, dynamic>>();
+    if (estRows.isEmpty) return const {};
+
+    final estToOrder = <String, String>{};
+    for (final e in estRows) {
+      final estId = e['id'] as String?;
+      final orderId = e['service_order_id'] as String?;
+      if (estId != null && orderId != null) {
+        estToOrder[estId] = orderId;
+      }
+    }
+    if (estToOrder.isEmpty) return const {};
+
+    final itemsRes = await client
+        .from('estimate_items')
+        .select('id, estimate_id')
+        .inFilter('estimate_id', estToOrder.keys.toList())
+        .eq('authorization_status', 'approved');
+    final itemRows = (itemsRes as List).cast<Map<String, dynamic>>();
+    if (itemRows.isEmpty) return const {};
+
+    final tasksRes = await client
+        .from('service_order_tasks')
+        .select('estimate_item_id')
+        .inFilter('service_order_id', inProgressOrderIds);
+    final dispatchedItemIds = (tasksRes as List)
+        .map((r) => (r as Map<String, dynamic>)['estimate_item_id'] as String?)
+        .whereType<String>()
+        .toSet();
+
+    final undispatchedOrders = <String>{};
+    for (final item in itemRows) {
+      final itemId = item['id'] as String?;
+      final estId = item['estimate_id'] as String?;
+      if (itemId != null &&
+          estId != null &&
+          !dispatchedItemIds.contains(itemId)) {
+        final orderId = estToOrder[estId];
+        if (orderId != null) {
+          undispatchedOrders.add(orderId);
+        }
+      }
+    }
+    return undispatchedOrders;
+  }
+
+  Future<void> _refreshOperationsOnly() async {
+    final client = _tryGetClient();
+    if (widget.operationsRepository == null && client == null) return;
+
+    var assistance = List<TaskAssistanceRequestModel>.from(_assistanceRequests);
+    var findings = List<AdditionalFindingModel>.from(_additionalFindings);
+    var mechanics = List<Map<String, dynamic>>.from(_mechanics);
+
+    try {
+      assistance = await _opsRepo.fetchAssistanceRequests();
+    } catch (_) {}
+    try {
+      findings = await _opsRepo.fetchAllActiveAdditionalFindings();
+    } catch (_) {}
+
+    if (client != null) {
+      try {
+        final mechRes = await client
+            .from('profiles')
+            .select('id, full_name, phone_number')
+            .eq('role', 'mechanic')
+            .order('full_name', ascending: true);
+        mechanics = List<Map<String, dynamic>>.from(mechRes as List);
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _assistanceRequests = assistance;
+      _additionalFindings = findings;
+      _mechanics = mechanics;
+    });
+  }
+
   Future<void> _loadFloorData() async {
     final client = _tryGetClient();
     if (widget.bayRepository == null && client == null) {
@@ -108,10 +231,64 @@ class _AdminWorkshopFloorScreenState
       final bays = await _bayRepo.fetchBays();
       final allOrders = await _orderRepo.fetchActiveOrders();
 
+      var assistance = List<TaskAssistanceRequestModel>.from(
+        widget.initialAssistanceRequests ?? const [],
+      );
+      var findings = List<AdditionalFindingModel>.from(
+        widget.initialAdditionalFindings ?? const [],
+      );
+      var mechanics = List<Map<String, dynamic>>.from(
+        widget.initialMechanics ?? const [],
+      );
+      var undispatched = Set<String>.from(
+        widget.initialUndispatchedOrderIds ?? const {},
+      );
+
+      if (widget.operationsRepository != null || client != null) {
+        try {
+          assistance = await _opsRepo.fetchAssistanceRequests();
+        } catch (_) {}
+        try {
+          findings = await _opsRepo.fetchAllActiveAdditionalFindings();
+        } catch (_) {}
+      }
+
+      if (client != null) {
+        try {
+          final mechRes = await client
+              .from('profiles')
+              .select('id, full_name, phone_number')
+              .eq('role', 'mechanic')
+              .order('full_name', ascending: true);
+          mechanics = List<Map<String, dynamic>>.from(mechRes as List);
+        } catch (_) {}
+
+        final inProgressIds = <String>{
+          for (final b in bays)
+            if ((b.currentOrderStatus ?? '').toLowerCase() == 'in_progress' &&
+                b.currentServiceOrderId != null)
+              b.currentServiceOrderId!,
+          for (final o in allOrders)
+            if (o.status.toLowerCase() == 'in_progress') o.id,
+        }.toList();
+
+        if (inProgressIds.isNotEmpty) {
+          try {
+            undispatched = await _fetchUndispatchedOrderIds(client, inProgressIds);
+          } catch (_) {}
+        } else {
+          undispatched = {};
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _bays = bays;
         _allActiveOrders = allOrders;
+        _assistanceRequests = assistance;
+        _additionalFindings = findings;
+        _mechanics = mechanics;
+        _undispatchedOrderIds = undispatched;
         _recomputeUnassignedOrders();
         _isLoading = false;
       });
@@ -121,6 +298,217 @@ class _AdminWorkshopFloorScreenState
         _errorMessage = e.toString().replaceAll('Exception: ', '');
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _reloadAfterMutation() async {
+    if (widget.initialBays != null) {
+      await _refreshOperationsOnly();
+    } else {
+      await _loadFloorData();
+    }
+  }
+
+  Future<void> _assignHelperForAssistance(TaskAssistanceRequestModel req) async {
+    if (_mutatingItemIds.contains(req.id)) return;
+
+    var mechOptions = List<Map<String, dynamic>>.from(_mechanics);
+    if (mechOptions.isEmpty) {
+      final client = _tryGetClient();
+      if (client != null) {
+        try {
+          final res = await client
+              .from('profiles')
+              .select('id, full_name, phone_number')
+              .eq('role', 'mechanic')
+              .order('full_name', ascending: true);
+          mechOptions = List<Map<String, dynamic>>.from(res as List);
+          if (mounted) {
+            setState(() => _mechanics = mechOptions);
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!mounted) return;
+    if (mechOptions.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No active mechanics available to assign as helper.'),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
+
+    String? selectedHelperId =
+        req.helperMechanicId ?? (mechOptions.first['id'] as String?);
+    final confirmedId = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          key: const Key('dialog_assign_helper'),
+          title: const Text('Assign Assistance Helper'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Select a helper mechanic for "${req.taskTitle ?? 'Operation'}":',
+                style: AppTypography.bodySmall(),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                key: const Key('dropdown_assign_helper_mechanic'),
+                isExpanded: true,
+                initialValue: mechOptions.any((m) => m['id'] == selectedHelperId)
+                    ? selectedHelperId
+                    : null,
+                decoration: const InputDecoration(
+                  labelText: 'Helper Mechanic',
+                  border: OutlineInputBorder(),
+                ),
+                items: mechOptions.map((m) {
+                  final id = (m['id'] as String?) ?? '';
+                  final name = (m['full_name'] as String?) ?? 'Mechanic';
+                  return DropdownMenuItem<String>(
+                    value: id,
+                    child: Text(name, overflow: TextOverflow.ellipsis),
+                  );
+                }).toList(),
+                onChanged: (val) => setDialogState(() => selectedHelperId = val),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('CANCEL'),
+            ),
+            ElevatedButton(
+              key: const Key('btn_confirm_assign_helper'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.accentRed,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: selectedHelperId == null
+                  ? null
+                  : () => Navigator.pop(ctx, selectedHelperId),
+              child: const Text('ASSIGN HELPER'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmedId == null || confirmedId.isEmpty || !mounted) return;
+    setState(() => _mutatingItemIds.add(req.id));
+    try {
+      await _opsRepo.resolveAssistanceRequest(
+        requestId: req.id,
+        status: 'accepted',
+        helperId: confirmedId,
+      );
+      await _reloadAfterMutation();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Helper assigned to assistance request.'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to assign helper: ${e.toString().replaceAll('Exception: ', '')}',
+            ),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingItemIds.remove(req.id));
+      }
+    }
+  }
+
+  Future<void> _resolveAssistanceRequest(TaskAssistanceRequestModel req) async {
+    if (_mutatingItemIds.contains(req.id)) return;
+    setState(() => _mutatingItemIds.add(req.id));
+    try {
+      await _opsRepo.resolveAssistanceRequest(
+        requestId: req.id,
+        status: 'resolved',
+        helperId: req.helperMechanicId,
+      );
+      await _reloadAfterMutation();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Assistance request marked resolved.'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to resolve assistance: ${e.toString().replaceAll('Exception: ', '')}',
+            ),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingItemIds.remove(req.id));
+      }
+    }
+  }
+
+  Future<void> _updateFindingStatus(
+    AdditionalFindingModel finding,
+    String newStatus,
+  ) async {
+    if (_mutatingItemIds.contains(finding.id)) return;
+    setState(() => _mutatingItemIds.add(finding.id));
+    try {
+      await _opsRepo.updateAdditionalFindingStatus(
+        findingId: finding.id,
+        status: newStatus,
+      );
+      await _reloadAfterMutation();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Additional finding marked as $newStatus.'),
+            backgroundColor: newStatus == 'dismissed'
+                ? AppColors.warning
+                : AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to update finding: ${e.toString().replaceAll('Exception: ', '')}',
+            ),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _mutatingItemIds.remove(finding.id));
+      }
     }
   }
 
@@ -197,7 +585,10 @@ class _AdminWorkshopFloorScreenState
       barrierDismissible: false,
       builder: (ctx) => DispatchOperationsModal(
         serviceOrder: order,
-        onDispatched: _loadFloorData,
+        operationsRepository: widget.operationsRepository,
+        bayRepository: widget.bayRepository,
+        initialMechanics: widget.initialMechanics,
+        onDispatched: _reloadAfterMutation,
       ),
     );
   }
@@ -536,6 +927,10 @@ class _AdminWorkshopFloorScreenState
                             ),
                             const SizedBox(height: 10),
                             _buildUnassignedQueue(isDark, textColor),
+                            const SizedBox(height: 24),
+                            _buildAssistanceRequestsSection(isDark, textColor),
+                            const SizedBox(height: 24),
+                            _buildAdditionalFindingsSection(isDark, textColor),
                           ],
                         ),
                       ),
@@ -744,34 +1139,85 @@ class _AdminWorkshopFloorScreenState
     }
 
     if (status == 'in_progress') {
-      return Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          OutlinedButton.icon(
-            key: Key('btn_bay_action_${bay.bayNumber}'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(44, 44),
-            ),
-            icon: const Icon(Icons.fact_check_outlined, size: 16),
-            label: const Text('INSPECTION REVIEW'),
-            onPressed: () => _navigateToRoute(
-              '${RoutePaths.adminInspectionReview}?orderId=$orderId',
-            ),
-          ),
-          ElevatedButton.icon(
-            key: Key('btn_dispatch_bay_${bay.bayNumber}'),
-            style: ElevatedButton.styleFrom(
-              minimumSize: const Size(44, 44),
-              backgroundColor: AppColors.accentRed,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: AppSpacing.roundedSmall,
+      final hasUndispatched = _undispatchedOrderIds.contains(orderId);
+      if (hasUndispatched) {
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              key: Key('btn_bay_action_${bay.bayNumber}'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(44, 44),
+              ),
+              icon: const Icon(Icons.fact_check_outlined, size: 16),
+              label: const Text('INSPECTION REVIEW'),
+              onPressed: () => _navigateToRoute(
+                '${RoutePaths.adminInspectionReview}?orderId=$orderId',
               ),
             ),
-            icon: const Icon(Icons.send_rounded, size: 16),
-            label: const Text('DISPATCH OPS'),
-            onPressed: () => _openDispatchModalForBay(bay),
+            ElevatedButton.icon(
+              key: Key('btn_dispatch_bay_${bay.bayNumber}'),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(44, 44),
+                backgroundColor: AppColors.accentRed,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: AppSpacing.roundedSmall,
+                ),
+              ),
+              icon: const Icon(Icons.send_rounded, size: 16),
+              label: const Text('DISPATCH SUPPLEMENTARY'),
+              onPressed: () => _openDispatchModalForBay(bay),
+            ),
+          ],
+        );
+      }
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            key: Key('status_repair_active_${bay.bayNumber}'),
+            child: StatusBadge.success(
+              'REPAIR ACTIVE',
+              icon: Icons.build_circle_outlined,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton.icon(
+                key: Key('btn_bay_parts_${bay.bayNumber}'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(44, 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                ),
+                icon: const Icon(Icons.handyman_outlined, size: 16),
+                label: const Text('PART REQUESTS'),
+                onPressed: () => _navigateToRoute(RoutePaths.adminPartRequests),
+              ),
+              OutlinedButton.icon(
+                key: Key('btn_bay_action_${bay.bayNumber}'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(44, 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                ),
+                icon: const Icon(Icons.fact_check_outlined, size: 16),
+                label: const Text('INSPECTION'),
+                onPressed: () => _navigateToRoute(
+                  '${RoutePaths.adminInspectionReview}?orderId=$orderId',
+                ),
+              ),
+            ],
           ),
         ],
       );
@@ -1125,7 +1571,9 @@ class _AdminWorkshopFloorScreenState
 
     return Column(
       children: _unassignedOrders.map((order) {
-        final canDispatch = order.status == 'estimate_approved';
+        final canDispatch = order.status == 'estimate_approved' ||
+            (order.status == 'in_progress' &&
+                _undispatchedOrderIds.contains(order.id));
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: PitCard(
@@ -1173,6 +1621,9 @@ class _AdminWorkshopFloorScreenState
                   children: [
                     OutlinedButton.icon(
                       key: Key('btn_assign_bay_${order.id}'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
                       icon: const Icon(Icons.login, size: 16),
                       label: const Text('ASSIGN BAY'),
                       onPressed: () => _showAssignBayModal(order),
@@ -1181,6 +1632,7 @@ class _AdminWorkshopFloorScreenState
                       ElevatedButton.icon(
                         key: Key('btn_dispatch_ops_${order.id}'),
                         style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(44, 44),
                           backgroundColor: AppColors.accentRed,
                           foregroundColor: Colors.white,
                           shape: RoundedRectangleBorder(
@@ -1188,7 +1640,11 @@ class _AdminWorkshopFloorScreenState
                           ),
                         ),
                         icon: const Icon(Icons.send_rounded, size: 16),
-                        label: const Text('DISPATCH OPERATIONS'),
+                        label: Text(
+                          order.status == 'in_progress'
+                              ? 'DISPATCH SUPPLEMENTARY'
+                              : 'DISPATCH OPERATIONS',
+                        ),
                         onPressed: () => _openDispatchModal(order),
                       ),
                   ],
@@ -1225,6 +1681,386 @@ class _AdminWorkshopFloorScreenState
           ),
         );
       }).toList(),
+    );
+  }
+
+  Widget _buildAssistanceRequestsSection(bool isDark, Color textColor) {
+    final activeRequests =
+        _assistanceRequests.where((r) => !r.isResolved).toList();
+    final subtextColor =
+        isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+
+    return Column(
+      key: const Key('section_assistance_requests'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'FLOOR ASSISTANCE REQUESTS (${activeRequests.length})',
+              style: AppTypography.labelLarge(
+                color: textColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (activeRequests.isNotEmpty)
+              StatusBadge.warning('${activeRequests.length} ACTIVE'),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (activeRequests.isEmpty)
+          PitCard(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  'No active floor assistance requests.',
+                  style: AppTypography.bodyMedium(
+                    color: isDark
+                        ? AppColors.textMutedDark
+                        : AppColors.textMutedLight,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          ...activeRequests.map((req) {
+            final isMutating = _mutatingItemIds.contains(req.id);
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: PitCard(
+                key: Key('assistance_card_${req.id}'),
+                accentBorderLeft:
+                    req.isAccepted ? AppColors.info : AppColors.warning,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              req.orderNumber ?? 'Service Order',
+                              style: AppTypography.labelLarge(
+                                color: AppColors.accentRed,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (req.vehiclePlate != null &&
+                                req.vehiclePlate!.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.plateBackground,
+                                  borderRadius: AppSpacing.roundedSmall,
+                                  border: Border.all(
+                                    color: AppColors.borderStrongDark,
+                                  ),
+                                ),
+                                child: Text(
+                                  req.vehiclePlate!,
+                                  style: AppTypography.telemetrySmall(
+                                    color: AppColors.plateText,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            if (req.assignedBay != null &&
+                                req.assignedBay!.isNotEmpty)
+                              StatusBadge.info(req.assignedBay!),
+                          ],
+                        ),
+                        req.isAccepted
+                            ? StatusBadge.info('ACCEPTED')
+                            : StatusBadge.warning('PENDING'),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      req.taskTitle ?? 'Operation Task',
+                      style: AppTypography.labelLarge(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Requested by: ${req.requesterName ?? 'Mechanic'}',
+                      style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Reason: ${req.reason}',
+                      style: AppTypography.bodyMedium(color: textColor),
+                    ),
+                    if (req.helperName != null &&
+                        req.helperName!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Assigned Helper: ${req.helperName}',
+                        style: AppTypography.bodySmall(
+                          color: AppColors.info,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    const Divider(height: 1),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: Key('btn_assign_helper_${req.id}'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                          ),
+                          onPressed: isMutating
+                              ? null
+                              : () => _assignHelperForAssistance(req),
+                          icon: const Icon(Icons.person_add_outlined, size: 16),
+                          label: const Text('ASSIGN HELPER'),
+                        ),
+                        ElevatedButton.icon(
+                          key: Key('btn_resolve_assistance_${req.id}'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            backgroundColor: AppColors.success,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: isMutating
+                              ? null
+                              : () => _resolveAssistanceRequest(req),
+                          icon: const Icon(Icons.check_circle_outline, size: 16),
+                          label: const Text('MARK RESOLVED'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
+    );
+  }
+
+  StatusBadge _severityBadge(String severity) {
+    switch (severity.toLowerCase()) {
+      case 'high':
+      case 'critical':
+        return StatusBadge.danger(severity.toUpperCase());
+      case 'low':
+        return StatusBadge.info(severity.toUpperCase());
+      case 'medium':
+      default:
+        return StatusBadge.warning(severity.toUpperCase());
+    }
+  }
+
+  Widget _buildAdditionalFindingsSection(bool isDark, Color textColor) {
+    final activeFindings =
+        _additionalFindings.where((f) => !f.isResolved).toList();
+    final subtextColor =
+        isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+
+    return Column(
+      key: const Key('section_additional_findings'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'ACTIVE ADDITIONAL FINDINGS (${activeFindings.length})',
+              style: AppTypography.labelLarge(
+                color: textColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (activeFindings.isNotEmpty)
+              StatusBadge.danger('${activeFindings.length} OPEN'),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (activeFindings.isEmpty)
+          PitCard(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(
+                  'No active mid-repair additional findings.',
+                  style: AppTypography.bodyMedium(
+                    color: isDark
+                        ? AppColors.textMutedDark
+                        : AppColors.textMutedLight,
+                  ),
+                ),
+              ),
+            ),
+          )
+        else
+          ...activeFindings.map((finding) {
+            final isMutating = _mutatingItemIds.contains(finding.id);
+            final isReviewed = finding.status == 'reviewed';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: PitCard(
+                key: Key('finding_card_${finding.id}'),
+                accentBorderLeft: isReviewed ? AppColors.info : AppColors.danger,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              finding.orderNumber ?? 'Service Order',
+                              style: AppTypography.labelLarge(
+                                color: AppColors.accentRed,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            if (finding.vehiclePlate != null &&
+                                finding.vehiclePlate!.isNotEmpty)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.plateBackground,
+                                  borderRadius: AppSpacing.roundedSmall,
+                                  border: Border.all(
+                                    color: AppColors.borderStrongDark,
+                                  ),
+                                ),
+                                child: Text(
+                                  finding.vehiclePlate!,
+                                  style: AppTypography.telemetrySmall(
+                                    color: AppColors.plateText,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            if (finding.assignedBay != null &&
+                                finding.assignedBay!.isNotEmpty)
+                              StatusBadge.info(finding.assignedBay!),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            _severityBadge(finding.severity),
+                            isReviewed
+                                ? StatusBadge.info('REVIEWED')
+                                : StatusBadge.warning(finding.status.toUpperCase()),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      finding.title,
+                      style: AppTypography.labelLarge(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${finding.taskTitle != null && finding.taskTitle!.isNotEmpty ? 'Task: ${finding.taskTitle} • ' : ''}Reported by: ${finding.reportedByName ?? 'Mechanic'}',
+                      style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      finding.description,
+                      style: AppTypography.bodyMedium(color: textColor),
+                    ),
+                    const SizedBox(height: 10),
+                    const Divider(height: 1),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (!isReviewed)
+                          OutlinedButton.icon(
+                            key: Key('btn_review_finding_${finding.id}'),
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(44, 44),
+                            ),
+                            onPressed: isMutating
+                                ? null
+                                : () => _updateFindingStatus(
+                                      finding,
+                                      'reviewed',
+                                    ),
+                            icon: const Icon(Icons.visibility_outlined, size: 16),
+                            label: const Text('MARK REVIEWED'),
+                          ),
+                        ElevatedButton.icon(
+                          key: Key('btn_open_finding_review_${finding.id}'),
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            backgroundColor: AppColors.info,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () => _navigateToRoute(
+                            '${RoutePaths.adminInspectionReview}?orderId=${finding.serviceOrderId}',
+                          ),
+                          icon: const Icon(Icons.fact_check_outlined, size: 16),
+                          label: const Text('OPEN REVIEW / ESTIMATE'),
+                        ),
+                        OutlinedButton.icon(
+                          key: Key('btn_dismiss_finding_${finding.id}'),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(44, 44),
+                            foregroundColor: AppColors.danger,
+                            side: const BorderSide(color: AppColors.danger),
+                          ),
+                          onPressed: isMutating
+                              ? null
+                              : () => _updateFindingStatus(finding, 'dismissed'),
+                          icon: const Icon(Icons.close, size: 16),
+                          label: const Text('DISMISS'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+      ],
     );
   }
 }
