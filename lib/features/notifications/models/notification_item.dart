@@ -39,21 +39,33 @@ class NotificationItem {
   }
 
   factory NotificationItem.fromJson(Map<String, dynamic> json) {
+    final rawMetadata = json['metadata'];
+    final parsedMetadata = rawMetadata is Map
+        ? Map<String, dynamic>.from(rawMetadata)
+        : const <String, dynamic>{};
+
+    final rawReadAt = json['read_at'];
+    final parsedReadAt =
+        rawReadAt is String ? DateTime.tryParse(rawReadAt) : null;
+
+    final rawCreatedAt = json['created_at'];
+    final parsedCreatedAt = rawCreatedAt is String
+        ? (DateTime.tryParse(rawCreatedAt) ?? DateTime.now())
+        : DateTime.now();
+
     return NotificationItem(
-      id: json['id'] as String,
-      userId: json['user_id'] as String,
+      id: (json['id'] as String?) ?? '',
+      userId: (json['user_id'] as String?) ?? '',
       role: (json['role'] as String?) ?? 'customer',
-      title: json['title'] as String,
-      message: json['message'] as String,
+      title: (json['title'] as String?) ?? '',
+      message: (json['message'] as String?) ?? '',
       type: (json['type'] as String?) ?? 'service_status',
       entityType: json['entity_type'] as String?,
       entityId: json['entity_id'] as String?,
       isRead: (json['is_read'] as bool?) ?? false,
-      readAt: json['read_at'] != null ? DateTime.tryParse(json['read_at'] as String) : null,
-      metadata: (json['metadata'] as Map<String, dynamic>?) ?? {},
-      createdAt: json['created_at'] != null
-          ? DateTime.parse(json['created_at'] as String)
-          : DateTime.now(),
+      readAt: parsedReadAt,
+      metadata: parsedMetadata,
+      createdAt: parsedCreatedAt,
     );
   }
 
