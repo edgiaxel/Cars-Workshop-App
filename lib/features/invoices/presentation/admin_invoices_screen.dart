@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 
 import '../../../../app/router/route_paths.dart';
@@ -100,11 +101,13 @@ class _AdminInvoicesScreenState extends ConsumerState<AdminInvoicesScreen>
     );
   }
 
-  Future<void> _loadInvoices() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  Future<void> _loadInvoices({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     final result = await _repo.fetchInvoices();
     if (!mounted) return;
@@ -117,6 +120,7 @@ class _AdminInvoicesScreenState extends ConsumerState<AdminInvoicesScreen>
         });
       },
       failure: (exception) {
+        if (silent) return;
         setState(() {
           if (widget.initialInvoices != null) {
             _invoices = List.from(widget.initialInvoices!);
@@ -129,10 +133,10 @@ class _AdminInvoicesScreenState extends ConsumerState<AdminInvoicesScreen>
     );
   }
 
-  Future<void> _refreshAll() async {
+  Future<void> _refreshAll({bool silent = false}) async {
     await Future.wait([
       _loadWorkshopSettings(),
-      _loadInvoices(),
+      _loadInvoices(silent: silent),
     ]);
   }
 
@@ -182,6 +186,15 @@ class _AdminInvoicesScreenState extends ConsumerState<AdminInvoicesScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (prev, next) {
+        if (prev != null && next != prev) {
+          _refreshAll(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final auth = ref.watch(authNotifierProvider);
     final userName =

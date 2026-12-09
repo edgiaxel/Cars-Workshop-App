@@ -7,8 +7,10 @@ import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
@@ -29,11 +31,13 @@ class AdminQcScreen extends ConsumerStatefulWidget {
     this.serviceOrderId,
     this.qcInspectionId,
     this.repository,
+    this.templateRepository,
   });
 
   final String? serviceOrderId;
   final String? qcInspectionId;
   final IQcRepository? repository;
+  final IServiceTemplateRepository? templateRepository;
 
   @override
   ConsumerState<AdminQcScreen> createState() => _AdminQcScreenState();
@@ -41,6 +45,7 @@ class AdminQcScreen extends ConsumerStatefulWidget {
 
 class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
   late final IQcRepository _repository;
+  late final IServiceTemplateRepository _templateRepository;
 
   bool _isLoading = true;
   bool _isActionInProgress = false;
@@ -49,6 +54,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
   List<ServiceOrderModel> _pendingOrders = [];
   ServiceOrderModel? _selectedOrder;
   QcInspectionModel? _activeInspection;
+  String? _resolvedTemplateName;
 
   // Local checklist state for immediate interactive feedback
   final Map<String, bool> _itemPassStatus = {};
@@ -72,6 +78,8 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
   void initState() {
     super.initState();
     _repository = widget.repository ?? ref.read(qcRepositoryProvider);
+    _templateRepository =
+        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
     _loadData();
   }
 
@@ -84,17 +92,20 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  Future<void> _loadData({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final ordersResult = await _repository.fetchQcPendingOrders();
       if (!mounted) return;
 
       if (ordersResult.isFailure) {
+        if (silent) return;
         setState(() {
           _errorMessage = ordersResult.exceptionOrNull?.message ?? 'Failed to load QC pending orders';
           _isLoading = false;
@@ -105,10 +116,11 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
       final orders = ordersResult.dataOrNull ?? [];
       _pendingOrders = orders;
 
-      // Select target order: matching widget parameter or first pending order
+      // Select target order: matching widget parameter, current selection, or first pending order
       ServiceOrderModel? targetOrder;
-      if (widget.serviceOrderId != null) {
-        targetOrder = orders.where((o) => o.id == widget.serviceOrderId).firstOrNull;
+      final preferredOrderId = widget.serviceOrderId ?? _selectedOrder?.id;
+      if (preferredOrderId != null) {
+        targetOrder = orders.where((o) => o.id == preferredOrderId).firstOrNull;
       }
       if (targetOrder == null && widget.qcInspectionId == null) {
         targetOrder = orders.firstOrNull;
@@ -116,16 +128,21 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
       _selectedOrder = targetOrder;
 
       if (targetOrder != null) {
-        await _loadInspectionForOrder(targetOrder.id);
+        await _loadInspectionForOrder(targetOrder.id, preserveLocalEdits: silent);
       } else if (widget.qcInspectionId != null || widget.serviceOrderId != null) {
-        await _loadInspectionForOrder(widget.serviceOrderId ?? '');
+        await _loadInspectionForOrder(
+          widget.serviceOrderId ?? '',
+          preserveLocalEdits: silent,
+        );
       } else {
         setState(() {
           _activeInspection = null;
+          _resolvedTemplateName = null;
           _isLoading = false;
         });
       }
     } catch (e) {
+      if (silent) return;
       if (mounted) {
         setState(() {
           _errorMessage = 'An unexpected error occurred: $e';
@@ -135,7 +152,10 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     }
   }
 
-  Future<void> _loadInspectionForOrder(String orderId) async {
+  Future<void> _loadInspectionForOrder(
+    String orderId, {
+    bool preserveLocalEdits = false,
+  }) async {
     final inspResult = widget.qcInspectionId != null
         ? await _repository.fetchInspectionById(widget.qcInspectionId!)
         : await _repository.fetchActiveInspectionForOrder(orderId);
@@ -144,6 +164,7 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
 
     if (inspResult.isSuccess && inspResult.dataOrNull != null) {
       final loaded = inspResult.dataOrNull!;
+      final sameInspection = _activeInspection?.id == loaded.id;
       _activeInspection = loaded;
       _selectedOrder ??= loaded.serviceOrder ??
           ServiceOrderModel(
@@ -161,29 +182,79 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
             vehicleMake: loaded.vehicleMake,
             vehicleModel: loaded.vehicleModel,
           );
-      _syncChecklistState();
+      _syncChecklistState(preserveExisting: preserveLocalEdits && sameInspection);
+      await _resolveTemplateScope();
     } else {
       _activeInspection = null;
+      _resolvedTemplateName = null;
     }
 
-    setState(() {
-      _isLoading = false;
-    });
+    if (mounted) {
+      setState(() {
+        _isLoading = false;
+      });
+    }
   }
 
-  void _syncChecklistState() {
-    _itemPassStatus.clear();
-    for (final controller in _itemNoteControllers.values) {
-      controller.dispose();
+  Future<void> _resolveTemplateScope() async {
+    final order = _selectedOrder ?? _activeInspection?.serviceOrder;
+    final directName = order?.serviceTemplateName?.trim();
+    if (directName != null && directName.isNotEmpty) {
+      _resolvedTemplateName = directName;
+      return;
     }
-    _itemNoteControllers.clear();
+
+    final tplId = order?.serviceTemplateId;
+    if (tplId == null || tplId.isEmpty) {
+      _resolvedTemplateName = null;
+      return;
+    }
+
+    final res = await _templateRepository.fetchTemplateById(tplId);
+    if (!mounted) return;
+    res.when(
+      success: (tpl) {
+        if (tpl != null) {
+          setState(() => _resolvedTemplateName = tpl.name);
+        }
+      },
+      failure: (_) {},
+    );
+  }
+
+  void _syncChecklistState({bool preserveExisting = false}) {
+    if (!preserveExisting) {
+      _itemPassStatus.clear();
+      for (final controller in _itemNoteControllers.values) {
+        controller.dispose();
+      }
+      _itemNoteControllers.clear();
+    }
 
     if (_activeInspection != null) {
-      for (final item in _activeInspection!.items) {
-        _itemPassStatus[item.id] = item.isPassed;
-        _itemNoteControllers[item.id] = TextEditingController(text: item.notes ?? '');
+      final currentIds = _activeInspection!.items.map((e) => e.id).toSet();
+      if (preserveExisting) {
+        final staleIds = _itemNoteControllers.keys
+            .where((id) => !currentIds.contains(id))
+            .toList();
+        for (final staleId in staleIds) {
+          _itemPassStatus.remove(staleId);
+          _itemNoteControllers.remove(staleId)?.dispose();
+        }
       }
-      _generalNotesController.text = _activeInspection!.notes ?? '';
+
+      for (final item in _activeInspection!.items) {
+        if (!preserveExisting || !_itemPassStatus.containsKey(item.id)) {
+          _itemPassStatus[item.id] = item.isPassed;
+        }
+        if (!preserveExisting || !_itemNoteControllers.containsKey(item.id)) {
+          _itemNoteControllers[item.id] =
+              TextEditingController(text: item.notes ?? '');
+        }
+      }
+      if (!preserveExisting) {
+        _generalNotesController.text = _activeInspection!.notes ?? '';
+      }
     }
   }
 
@@ -335,6 +406,79 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
     });
   }
 
+  String? get _templateScopeChipLabel {
+    final name = (_resolvedTemplateName ??
+            _selectedOrder?.serviceTemplateName ??
+            _activeInspection?.serviceOrder?.serviceTemplateName ??
+            '')
+        .trim();
+    if (name.isNotEmpty) return name;
+    final mode = (_selectedOrder?.workflowMode ??
+            _activeInspection?.serviceOrder?.workflowMode ??
+            'scoped')
+        .toLowerCase()
+        .trim();
+    if (mode == 'full') return 'Full 17-Point Scope';
+    if (mode == 'custom') return 'Custom Checklist Scope';
+    final tplId = _selectedOrder?.serviceTemplateId ??
+        _activeInspection?.serviceOrder?.serviceTemplateId;
+    if (tplId != null && tplId.isNotEmpty) return 'Template Scope';
+    return null;
+  }
+
+  Future<void> _openAddCustomQcCheckDialog() async {
+    if (_activeInspection == null || _isQcFinalized) return;
+
+    final payload = await showDialog<({String category, String itemName})>(
+      context: context,
+      builder: (ctx) => _AddCustomQcCheckDialog(
+        categories: [..._canonicalCategories, 'Custom QC'],
+      ),
+    );
+    if (payload == null || !mounted) return;
+
+    setState(() => _isActionInProgress = true);
+    final result = await _repository.addChecklistItem(
+      qcInspectionId: _activeInspection!.id,
+      category: payload.category,
+      itemName: payload.itemName,
+    );
+    if (!mounted) return;
+
+    result.when(
+      success: (newItem) {
+        setState(() {
+          final currentItems = _activeInspection!.items;
+          final alreadyIncluded = currentItems.any((i) => i.id == newItem.id);
+          final nextItems =
+              alreadyIncluded ? currentItems : [...currentItems, newItem];
+          _activeInspection = _activeInspection!.copyWith(items: nextItems);
+          _itemPassStatus[newItem.id] = newItem.isPassed;
+          _itemNoteControllers.putIfAbsent(
+            newItem.id,
+            () => TextEditingController(text: newItem.notes ?? ''),
+          );
+          _isActionInProgress = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Added QC check "${newItem.itemName}".'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      },
+      failure: (err) {
+        setState(() => _isActionInProgress = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to add QC check: ${err.message}'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> _failAndReturnToRepair() async {
     if (_activeInspection == null || _isQcFinalized) return;
 
@@ -386,6 +530,15 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (prev, next) {
+        if (prev != null && next != prev) {
+          _loadData(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final surfaceColor = isDark ? AppColors.surfaceDark : AppColors.surfaceLight;
     final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
@@ -425,7 +578,8 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
           ? 'QC ACTIVE • ${_selectedOrder!.orderNumber}'
           : 'QC ACTIVE',
       actions: [
-        if (_activeInspection != null)
+        if (_activeInspection != null &&
+            MediaQuery.sizeOf(context).width >= 480)
           Padding(
             padding: const EdgeInsets.only(right: 4.0),
             child: Center(
@@ -1018,6 +1172,18 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
                                 ? StatusBadgeType.danger
                                 : StatusBadgeType.warning,
                       ),
+                      if (_templateScopeChipLabel != null)
+                        KeyedSubtree(
+                          key: const Key('qc_template_scope_chip'),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: StatusBadge.info(
+                              _templateScopeChipLabel!,
+                              icon: Icons.layers_outlined,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 4),
@@ -1083,26 +1249,60 @@ class _AdminQcScreenState extends ConsumerState<AdminQcScreen> {
               ),
             ),
           ),
-          if (totalCount > 0 && !_isQcFinalized) ...[
+          if (!_isQcFinalized) ...[
             const SizedBox(height: AppSpacing.space12),
             Align(
               alignment: Alignment.centerRight,
-              child: OutlinedButton.icon(
-                key: const Key('btn_qc_pass_all'),
-                onPressed: _isActionInProgress ? null : _passAllChecklistItems,
-                icon: const Icon(Icons.done_all, size: 18, color: AppColors.success),
-                label: Text(
-                  'PASS ALL 5 CHECKS',
-                  style: AppTypography.labelMedium(
-                    color: AppColors.success,
-                    fontWeight: FontWeight.w700,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('btn_add_custom_qc_check'),
+                    onPressed:
+                        _isActionInProgress ? null : _openAddCustomQcCheckDialog,
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('+ Custom QC Check'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                      foregroundColor: AppColors.info,
+                      side: const BorderSide(color: AppColors.info),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                    ),
                   ),
-                ),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, 44),
-                  side: const BorderSide(color: AppColors.success),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                ),
+                  if (totalCount > 0)
+                    OutlinedButton.icon(
+                      key: const Key('btn_qc_pass_all'),
+                      onPressed:
+                          _isActionInProgress ? null : _passAllChecklistItems,
+                      icon: const Icon(
+                        Icons.done_all,
+                        size: 18,
+                        color: AppColors.success,
+                      ),
+                      label: Text(
+                        totalCount == 5
+                            ? 'PASS ALL 5 CHECKS'
+                            : 'PASS ALL $totalCount CHECKS',
+                        style: AppTypography.labelMedium(
+                          color: AppColors.success,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                        side: const BorderSide(color: AppColors.success),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],
@@ -1542,6 +1742,127 @@ class _QcCorrectionDialogState extends State<_QcCorrectionDialog> {
             }
           },
           child: Text('RETURN TO REPAIR', style: AppTypography.labelMedium(fontWeight: FontWeight.w700)),
+        ),
+      ],
+    );
+  }
+}
+
+class _AddCustomQcCheckDialog extends StatefulWidget {
+  const _AddCustomQcCheckDialog({
+    required this.categories,
+  });
+
+  final List<String> categories;
+
+  @override
+  State<_AddCustomQcCheckDialog> createState() =>
+      _AddCustomQcCheckDialogState();
+}
+
+class _AddCustomQcCheckDialogState extends State<_AddCustomQcCheckDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _itemController = TextEditingController();
+  late String _selectedCategory;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedCategory = widget.categories.contains('Custom QC')
+        ? 'Custom QC'
+        : widget.categories.first;
+  }
+
+  @override
+  void dispose() {
+    _itemController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: Theme.of(context).brightness == Brightness.dark
+          ? AppColors.surfaceDark
+          : AppColors.surfaceLight,
+      title: Text(
+        'ADD CUSTOM QC CHECK',
+        style: AppTypography.headlineSmall(),
+      ),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DropdownButtonFormField<String>(
+                  key: const Key('dropdown_custom_qc_category'),
+                  initialValue: _selectedCategory,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Category',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: widget.categories
+                      .map(
+                        (cat) => DropdownMenuItem(
+                          value: cat,
+                          child: Text(cat),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) setState(() => _selectedCategory = val);
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  key: const Key('input_custom_qc_item_name'),
+                  controller: _itemController,
+                  decoration: const InputDecoration(
+                    labelText: 'Verification Item *',
+                    hintText: 'e.g. Road test vibration free at 80 km/h',
+                    border: OutlineInputBorder(),
+                  ),
+                  validator: (val) {
+                    if (val == null || val.trim().length < 2) {
+                      return 'Enter a verification item name.';
+                    }
+                    return null;
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+          onPressed: () => Navigator.of(context).pop(null),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          key: const Key('btn_confirm_add_custom_qc'),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.racingRed,
+            foregroundColor: Colors.white,
+            minimumSize: const Size(44, 44),
+          ),
+          onPressed: () {
+            if (_formKey.currentState?.validate() ?? false) {
+              Navigator.of(context).pop(
+                (
+                  category: _selectedCategory,
+                  itemName: _itemController.text.trim(),
+                ),
+              );
+            }
+          },
+          child: const Text('ADD QC CHECK'),
         ),
       ],
     );

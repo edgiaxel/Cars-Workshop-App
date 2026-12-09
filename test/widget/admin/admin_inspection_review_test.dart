@@ -8,6 +8,7 @@ import 'package:pitmate/features/inspections/data/models/inspection_finding_mode
 import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
 import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class FakeAdminReviewRepository implements IInspectionRepository {
@@ -18,8 +19,11 @@ class FakeAdminReviewRepository implements IInspectionRepository {
   });
 
   final ServiceOrderTelemetry telemetry;
-  final InspectionModel inspection;
+  InspectionModel inspection;
   final List<InspectionFinding> findings;
+  int updateChecklistSchemaCalls = 0;
+  List<InspectionCheckItem>? lastSavedChecklistSchema;
+  String? lastSavedTemplateName;
 
   @override
   Future<Result<InspectionModel?>> fetchInspectionByOrderId(String orderId) async {
@@ -93,13 +97,16 @@ class FakeAdminReviewRepository implements IInspectionRepository {
     String? templateId,
     String? templateName,
   }) async {
-    return Result.success(
-      inspection.copyWith(
-        checklistSchema: checklistSchema,
-        templateId: templateId,
-        templateName: templateName,
-      ),
+    updateChecklistSchemaCalls++;
+    lastSavedChecklistSchema = checklistSchema;
+    lastSavedTemplateName = templateName;
+    final updated = inspection.copyWith(
+      checklistSchema: checklistSchema,
+      templateId: templateId,
+      templateName: templateName,
     );
+    inspection = updated;
+    return Result.success(updated);
   }
 }
 
@@ -167,7 +174,11 @@ void main() {
     ),
   ];
 
-  Widget buildScreen(FakeAdminReviewRepository repo, {VoidCallback? onCreateEstimate}) {
+  Widget buildScreen(
+    FakeAdminReviewRepository repo, {
+    VoidCallback? onCreateEstimate,
+    IServiceTemplateRepository? templateRepository,
+  }) {
     return ProviderScope(
       child: MaterialApp(
         theme: AppTheme.lightTheme,
@@ -175,6 +186,7 @@ void main() {
           serviceOrderId: 'so-101',
           inspectionId: 'insp-101',
           repository: repo,
+          templateRepository: templateRepository,
           onCreateEstimate: onCreateEstimate,
         ),
       ),
@@ -715,5 +727,118 @@ void main() {
       expect(find.text('ESTIMATED'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+  });
+
+  group('AdminInspectionReviewScreen (M10 Template Scope & Edit)', () {
+    testWidgets(
+      'displays template scope badge and updates checklist scope on in_progress inspection',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        tester.view.physicalSize = const Size(1280, 1000);
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final inProgressInspection = testInspection.copyWith(
+          status: InspectionStatus.inProgress,
+          templateId: 'tpl-oil',
+          templateName: 'Oil Change Service',
+          checklistSchema: const [
+            InspectionCheckItem(
+              category: 'Oil & Engine',
+              itemName: 'Engine Oil Level',
+            ),
+          ],
+        );
+
+        final repo = FakeAdminReviewRepository(
+          telemetry: testTelemetry,
+          inspection: inProgressInspection,
+          findings: testFindings,
+        );
+
+        await tester.pumpWidget(buildScreen(repo));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('badge_inspection_template_scope')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('OIL CHANGE SERVICE'), findsOneWidget);
+        expect(find.textContaining('1 CHECKS'), findsOneWidget);
+
+        final editScopeBtn = find.byKey(
+          const Key('btn_edit_inspection_checklist_scope'),
+        );
+        expect(editScopeBtn, findsOneWidget);
+        await tester.ensureVisible(editScopeBtn);
+        await tester.tap(editScopeBtn);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('input_scope_template_name')),
+          'Extended Oil Scope',
+        );
+        await tester.tap(find.byKey(const Key('btn_add_scope_check')));
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('scope_check_category_1')),
+          'Oil & Engine',
+        );
+        await tester.enterText(
+          find.byKey(const Key('scope_check_name_1')),
+          'Drain Plug Washer',
+        );
+        await tester.tap(find.byKey(const Key('btn_save_checklist_scope')));
+        await tester.pumpAndSettle();
+
+        expect(repo.updateChecklistSchemaCalls, 1);
+        expect(repo.lastSavedTemplateName, 'Extended Oil Scope');
+        expect(repo.lastSavedChecklistSchema?.length, 2);
+        expect(find.textContaining('EXTENDED OIL SCOPE'), findsOneWidget);
+        expect(find.textContaining('2 CHECKS'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'hides checklist scope editor button once inspection is completed',
+      (tester) async {
+        final completedInspection = testInspection.copyWith(
+          status: InspectionStatus.completed,
+          templateId: 'tpl-brake',
+          templateName: 'Brake Service Inspection',
+          checklistSchema: const [
+            InspectionCheckItem(
+              category: 'Brakes & Suspension',
+              itemName: 'Front Brake Pads',
+            ),
+            InspectionCheckItem(
+              category: 'Brakes & Suspension',
+              itemName: 'Brake Fluid',
+            ),
+          ],
+        );
+
+        final repo = FakeAdminReviewRepository(
+          telemetry: testTelemetry,
+          inspection: completedInspection,
+          findings: testFindings,
+        );
+
+        await tester.pumpWidget(buildScreen(repo));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('badge_inspection_template_scope')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('BRAKE SERVICE INSPECTION'), findsOneWidget);
+        expect(
+          find.byKey(const Key('btn_edit_inspection_checklist_scope')),
+          findsNothing,
+        );
+      },
+    );
   });
 }

@@ -13,8 +13,11 @@ import 'package:pitmate/features/inspections/data/models/inspection_finding_mode
 import 'package:pitmate/features/inspections/data/models/inspection_model.dart';
 import 'package:pitmate/features/inspections/data/models/service_order_telemetry.dart';
 import 'package:pitmate/features/inspections/data/repositories/inspection_repository.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
@@ -28,6 +31,7 @@ class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
     this.serviceOrderId,
     this.inspectionId,
     this.repository,
+    this.templateRepository,
     this.onCreateEstimate,
     this.initialAdditionalFindings,
     this.initialMechanics,
@@ -41,6 +45,7 @@ class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
   final String? serviceOrderId;
   final String? inspectionId;
   final IInspectionRepository? repository;
+  final IServiceTemplateRepository? templateRepository;
   final VoidCallback? onCreateEstimate;
   final List<Map<String, dynamic>>? initialAdditionalFindings;
   final List<Map<String, dynamic>>? initialMechanics;
@@ -88,6 +93,7 @@ class _AdminInspectionReviewScreenState
   };
 
   late final IInspectionRepository _repository;
+  late final IServiceTemplateRepository _templateRepository;
   bool _isLoading = true;
   bool _isAssigningMechanic = false;
   String? _errorMessage;
@@ -110,6 +116,8 @@ class _AdminInspectionReviewScreenState
   void initState() {
     super.initState();
     _repository = widget.repository ?? ref.read(inspectionRepositoryProvider);
+    _templateRepository =
+        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
     if (widget.initialAdditionalFindings != null) {
       _additionalFindings = widget.initialAdditionalFindings!
           .map((e) => Map<String, dynamic>.from(e))
@@ -143,6 +151,7 @@ class _AdminInspectionReviewScreenState
   Future<void> _loadReviewData({
     String? overrideOrderId,
     String? overrideInspectionId,
+    bool silent = false,
   }) async {
     if (!_hasSupabaseOrInjectedRepo) {
       if (mounted) {
@@ -153,14 +162,22 @@ class _AdminInspectionReviewScreenState
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
-      String? targetOrderId = overrideOrderId ?? widget.serviceOrderId;
-      String? targetInspectionId = overrideInspectionId ?? widget.inspectionId;
+      String? targetOrderId =
+          overrideOrderId ?? _selectedOrderId ?? widget.serviceOrderId;
+      String? targetInspectionId =
+          overrideInspectionId ?? _selectedInspectionId ?? widget.inspectionId;
+      if (!silent) {
+        targetOrderId = overrideOrderId ?? widget.serviceOrderId;
+        targetInspectionId = overrideInspectionId ?? widget.inspectionId;
+      }
 
       if (targetOrderId == null && targetInspectionId == null) {
         final listRes = await _repository.fetchInspectionsList();
@@ -391,6 +408,70 @@ class _AdminInspectionReviewScreenState
       _inspection != null &&
       _inspection!.status != InspectionStatus.completed &&
       _inspection!.status != InspectionStatus.reviewed;
+
+  bool get _canEditChecklistScope =>
+      _inspection != null &&
+      (_inspection!.status == InspectionStatus.assigned ||
+          _inspection!.status == InspectionStatus.inProgress);
+
+  String _resolveWorkflowBadgeLabel() {
+    final insp = _inspection;
+    final tel = _telemetry;
+    final rawName = (insp?.templateName ?? tel?.serviceTemplateName ?? '').trim();
+    final checkCount = insp?.checklistSchema?.length;
+    final baseName = rawName.isNotEmpty
+        ? rawName
+        : switch (tel?.workflowMode) {
+            'full' => 'Full 17-Point Inspection',
+            'custom' => 'Custom Checklist',
+            _ => 'Scoped Inspection',
+          };
+    if (checkCount != null && checkCount > 0) {
+      return '$baseName ($checkCount checks)';
+    }
+    return baseName;
+  }
+
+  Future<void> _openEditChecklistScopeDialog() async {
+    final inspection = _inspection;
+    if (inspection == null || !_canEditChecklistScope) return;
+
+    final updated = await showDialog<InspectionModel>(
+      context: context,
+      builder: (ctx) => _EditChecklistScopeDialog(
+        inspection: inspection,
+        orderNumber: _telemetry?.orderNumber ?? inspection.serviceOrderId,
+        inspectionRepository: _repository,
+        templateRepository: _templateRepository,
+        initialScopeName: _telemetry?.serviceTemplateName ?? inspection.templateName,
+      ),
+    );
+
+    if (updated != null && mounted) {
+      setState(() {
+        _inspection = updated;
+        for (var i = 0; i < _availableInspections.length; i++) {
+          if (_availableInspections[i]['id'] == updated.id) {
+            _availableInspections[i] = {
+              ..._availableInspections[i],
+              'template_id': updated.templateId,
+              'template_name': updated.templateName,
+              'checklist_schema':
+                  updated.checklistSchema?.map((e) => e.toJson()).toList(),
+            };
+          }
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Checklist scope updated (${updated.checklistSchema?.length ?? 0} checks).',
+          ),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    }
+  }
 
   String? get _resolvedInspectionMechanicName {
     final mechId = _inspection?.mechanicId;
@@ -864,6 +945,15 @@ class _AdminInspectionReviewScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (prev, next) {
+        if (prev != null && next != prev) {
+          _loadReviewData(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor =
         isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
@@ -1117,14 +1207,27 @@ class _AdminInspectionReviewScreenState
                       so?['order_number'] as String? ?? 'Service Order';
                   final plate = veh?['license_plate'] as String? ?? '';
                   final model = veh?['model'] as String? ?? '';
+                  final tplMap = so?['service_templates'] as Map<String, dynamic>?;
+                  final tplName = (row['template_name'] as String?) ??
+                      (tplMap?['name'] as String?) ??
+                      '';
+                  final schemaRaw = row['checklist_schema'] as List?;
+                  final schemaLabel = tplName.isNotEmpty
+                      ? (schemaRaw != null && schemaRaw.isNotEmpty
+                          ? '$tplName (${schemaRaw.length})'
+                          : tplName)
+                      : (schemaRaw != null && schemaRaw.isNotEmpty
+                          ? '${schemaRaw.length} checks'
+                          : '');
                   final status =
                       (row['status'] as String? ?? '').toUpperCase();
                   final label = [
                     orderNum,
                     if (plate.isNotEmpty) plate,
                     if (model.isNotEmpty) model,
+                    if (schemaLabel.isNotEmpty) schemaLabel,
                     if (status.isNotEmpty) '[$status]',
-                  ].join(' • ');
+                  ].join(' - ');
 
                   return DropdownMenuItem<String>(
                     value: id,
@@ -1200,6 +1303,17 @@ class _AdminInspectionReviewScreenState
               StatusBadge(
                 label: telemetry.orderNumber,
                 type: StatusBadgeType.neutral,
+              ),
+              KeyedSubtree(
+                key: const Key('badge_inspection_template_scope'),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: StatusBadge.info(
+                    _resolveWorkflowBadgeLabel(),
+                    icon: Icons.layers_outlined,
+                  ),
+                ),
               ),
             ],
           ),
@@ -1284,26 +1398,44 @@ class _AdminInspectionReviewScreenState
                     ),
                   ],
                 ),
-                if (_canAssignInspectionMechanic)
-                  OutlinedButton.icon(
-                    key: const Key('btn_assign_inspection_mechanic'),
-                    onPressed: _isAssigningMechanic
-                        ? null
-                        : _openAssignInspectionMechanicDialog,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(44, 44),
-                      foregroundColor: AppColors.accentRed,
-                      side: const BorderSide(color: AppColors.accentRed),
-                    ),
-                    icon: _isAssigningMechanic
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.person_add_alt_1_outlined, size: 16),
-                    label: const Text('ASSIGN MECHANIC'),
-                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (_canEditChecklistScope)
+                      OutlinedButton.icon(
+                        key: const Key('btn_edit_inspection_checklist_scope'),
+                        onPressed: _openEditChecklistScopeDialog,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          foregroundColor: AppColors.info,
+                          side: const BorderSide(color: AppColors.info),
+                        ),
+                        icon: const Icon(Icons.checklist_rtl, size: 16),
+                        label: const Text('EDIT CHECKLIST SCOPE'),
+                      ),
+                    if (_canAssignInspectionMechanic)
+                      OutlinedButton.icon(
+                        key: const Key('btn_assign_inspection_mechanic'),
+                        onPressed: _isAssigningMechanic
+                            ? null
+                            : _openAssignInspectionMechanicDialog,
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          foregroundColor: AppColors.accentRed,
+                          side: const BorderSide(color: AppColors.accentRed),
+                        ),
+                        icon: _isAssigningMechanic
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.person_add_alt_1_outlined, size: 16),
+                        label: const Text('ASSIGN MECHANIC'),
+                      ),
+                  ],
+                ),
               ],
             ),
           ],
@@ -2822,6 +2954,365 @@ class _SupplementaryEstimateDialogState
                   ),
                 )
               : const Text('PUBLISH TO CUSTOMER'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ScopeCheckDraft {
+  _ScopeCheckDraft({
+    required String category,
+    required String itemName,
+    this.required = true,
+  })  : categoryController = TextEditingController(text: category),
+        itemNameController = TextEditingController(text: itemName);
+
+  final TextEditingController categoryController;
+  final TextEditingController itemNameController;
+  bool required;
+
+  void dispose() {
+    categoryController.dispose();
+    itemNameController.dispose();
+  }
+}
+
+class _EditChecklistScopeDialog extends StatefulWidget {
+  const _EditChecklistScopeDialog({
+    required this.inspection,
+    required this.orderNumber,
+    required this.inspectionRepository,
+    required this.templateRepository,
+    this.initialScopeName,
+  });
+
+  final InspectionModel inspection;
+  final String orderNumber;
+  final IInspectionRepository inspectionRepository;
+  final IServiceTemplateRepository templateRepository;
+  final String? initialScopeName;
+
+  @override
+  State<_EditChecklistScopeDialog> createState() =>
+      _EditChecklistScopeDialogState();
+}
+
+class _EditChecklistScopeDialogState extends State<_EditChecklistScopeDialog> {
+  final TextEditingController _scopeNameController = TextEditingController();
+  final List<_ScopeCheckDraft> _rows = [];
+
+  List<ServiceTemplateModel> _templates = [];
+  String? _selectedTemplateId;
+  bool _isLoadingTemplates = false;
+  bool _isSaving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTemplateId = widget.inspection.templateId;
+    _scopeNameController.text =
+        widget.inspection.templateName ?? widget.initialScopeName ?? 'Custom Checklist';
+
+    final existing = widget.inspection.checklistSchema ?? const [];
+    if (existing.isNotEmpty) {
+      for (final item in existing) {
+        _rows.add(
+          _ScopeCheckDraft(
+            category: item.category,
+            itemName: item.itemName,
+            required: item.required,
+          ),
+        );
+      }
+    } else {
+      _rows.add(_ScopeCheckDraft(category: 'General', itemName: ''));
+    }
+
+    _loadTemplates();
+  }
+
+  @override
+  void dispose() {
+    _scopeNameController.dispose();
+    for (final row in _rows) {
+      row.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadTemplates() async {
+    setState(() => _isLoadingTemplates = true);
+    final res = await widget.templateRepository.fetchTemplates(activeOnly: true);
+    if (!mounted) return;
+    res.when(
+      success: (list) {
+        setState(() {
+          _templates = list;
+          _isLoadingTemplates = false;
+        });
+      },
+      failure: (_) {
+        setState(() => _isLoadingTemplates = false);
+      },
+    );
+  }
+
+  void _applyTemplatePreset(ServiceTemplateModel tpl) {
+    setState(() {
+      _selectedTemplateId = tpl.id;
+      _scopeNameController.text = tpl.name;
+      for (final row in _rows) {
+        row.dispose();
+      }
+      _rows.clear();
+      for (final item in tpl.inspectionItems) {
+        _rows.add(
+          _ScopeCheckDraft(
+            category: item.category,
+            itemName: item.itemName,
+            required: item.required,
+          ),
+        );
+      }
+      if (_rows.isEmpty) {
+        _rows.add(_ScopeCheckDraft(category: 'General', itemName: ''));
+      }
+      _error = null;
+    });
+  }
+
+  Future<void> _save() async {
+    final checks = _rows
+        .map(
+          (r) => InspectionCheckItem(
+            category: r.categoryController.text.trim().isEmpty
+                ? 'General'
+                : r.categoryController.text.trim(),
+            itemName: r.itemNameController.text.trim(),
+            required: r.required,
+          ),
+        )
+        .where((item) => item.itemName.isNotEmpty)
+        .toList();
+
+    if (checks.isEmpty) {
+      setState(() {
+        _error = 'Add at least one non-empty check item.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _error = null;
+    });
+
+    final scopeName = _scopeNameController.text.trim().isEmpty
+        ? 'Custom Checklist'
+        : _scopeNameController.text.trim();
+
+    final res = await widget.inspectionRepository.updateChecklistSchema(
+      inspectionId: widget.inspection.id,
+      checklistSchema: checks,
+      templateId: _selectedTemplateId,
+      templateName: scopeName,
+    );
+
+    if (!mounted) return;
+
+    res.when(
+      success: (updated) {
+        Navigator.of(context).pop(updated);
+      },
+      failure: (err) {
+        setState(() {
+          _error = err.message;
+          _isSaving = false;
+        });
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      title: Text(
+        'EDIT CHECKLIST SCOPE',
+        style: AppTypography.headlineSmall(),
+      ),
+      content: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Order ${widget.orderNumber}: Adjust template scope or inline check items before mechanic submission.',
+                style: AppTypography.bodySmall(),
+              ),
+              const SizedBox(height: 12),
+              if (_error != null) ...[
+                Text(
+                  _error!,
+                  style: AppTypography.bodySmall(color: AppColors.danger),
+                ),
+                const SizedBox(height: 8),
+              ],
+              if (_isLoadingTemplates)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 8),
+                  child: LinearProgressIndicator(color: AppColors.racingRed),
+                )
+              else if (_templates.isNotEmpty) ...[
+                DropdownButtonFormField<String>(
+                  key: const Key('dropdown_scope_template_preset'),
+                  isExpanded: true,
+                  initialValue: _templates.any((t) => t.id == _selectedTemplateId)
+                      ? _selectedTemplateId
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Load Preset from Service Catalog (Optional)',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: _templates.map((tpl) {
+                    return DropdownMenuItem<String>(
+                      value: tpl.id,
+                      child: Text(
+                        '${tpl.name} (${tpl.checkCount} checks)',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: _isSaving
+                      ? null
+                      : (id) {
+                          if (id == null) return;
+                          final tpl = _templates
+                              .where((t) => t.id == id)
+                              .firstOrNull;
+                          if (tpl != null) _applyTemplatePreset(tpl);
+                        },
+                ),
+                const SizedBox(height: 10),
+              ],
+              TextField(
+                key: const Key('input_scope_template_name'),
+                controller: _scopeNameController,
+                decoration: const InputDecoration(
+                  labelText: 'Checklist Scope Label',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              ..._rows.asMap().entries.map((entry) {
+                final idx = entry.key;
+                final row = entry.value;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          key: Key('scope_check_category_$idx'),
+                          controller: row.categoryController,
+                          decoration: const InputDecoration(
+                            labelText: 'Category',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        flex: 3,
+                        child: TextField(
+                          key: Key('scope_check_name_$idx'),
+                          controller: row.itemNameController,
+                          decoration: const InputDecoration(
+                            labelText: 'Item Name *',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        key: Key('btn_remove_scope_check_$idx'),
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: AppColors.danger,
+                        ),
+                        tooltip: 'Remove Check',
+                        onPressed: _isSaving || _rows.length <= 1
+                            ? null
+                            : () {
+                                setState(() {
+                                  final removed = _rows.removeAt(idx);
+                                  removed.dispose();
+                                });
+                              },
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  key: const Key('btn_add_scope_check'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 44),
+                  ),
+                  onPressed: _isSaving
+                      ? null
+                      : () {
+                          setState(() {
+                            _rows.add(
+                              _ScopeCheckDraft(
+                                category: _rows.isNotEmpty
+                                    ? _rows.last.categoryController.text
+                                    : 'General',
+                                itemName: '',
+                              ),
+                            );
+                          });
+                        },
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('ADD CHECK ITEM'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isSaving ? null : () => Navigator.of(context).pop(null),
+          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
+          child: const Text('CANCEL'),
+        ),
+        ElevatedButton(
+          key: const Key('btn_save_checklist_scope'),
+          onPressed: _isSaving ? null : _save,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.racingRed,
+            foregroundColor: Colors.white,
+            minimumSize: const Size(44, 48),
+          ),
+          child: _isSaving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : const Text('SAVE CHECKLIST SCOPE'),
         ),
       ],
     );

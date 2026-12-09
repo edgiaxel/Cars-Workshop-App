@@ -12,6 +12,8 @@ import 'package:pitmate/features/estimates/data/models/estimate_item_model.dart'
 import 'package:pitmate/features/estimates/data/models/estimate_model.dart';
 import 'package:pitmate/features/estimates/data/repositories/estimate_repository.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
@@ -29,6 +31,7 @@ class AdminEstimateBuilderScreen extends ConsumerStatefulWidget {
     this.initialFindings,
     this.initialOrderInfo,
     this.initialEligibleOrders,
+    this.templateRepository,
   });
 
   final String? serviceOrderId;
@@ -38,6 +41,7 @@ class AdminEstimateBuilderScreen extends ConsumerStatefulWidget {
   final List<Map<String, dynamic>>? initialFindings;
   final Map<String, dynamic>? initialOrderInfo;
   final List<Map<String, dynamic>>? initialEligibleOrders;
+  final IServiceTemplateRepository? templateRepository;
 
   static const Set<String> eligibleNewEstimateOrderStatuses = {
     'inspection_completed',
@@ -103,6 +107,8 @@ class _AdminEstimateBuilderScreenState
   List<Map<String, dynamic>> _eligibleOrders = [];
   String? _selectedOrderId;
   String? _inspectionId;
+  String? _serviceTemplateId;
+  ServiceTemplateModel? _linkedTemplate;
 
   // Order telemetry fields populated strictly from database summary
   String _orderNumber = 'Pending';
@@ -150,7 +156,28 @@ class _AdminEstimateBuilderScreenState
     _discountController = TextEditingController(
       text: discountIdr > 0 ? discountIdr.toString() : '0',
     );
+    if (_serviceTemplateId != null && _serviceTemplateId!.isNotEmpty) {
+      _loadLinkedTemplate(_serviceTemplateId!);
+    }
     _loadLiveOrderAndEstimate();
+  }
+
+  Future<void> _loadLinkedTemplate(String templateId) async {
+    if (widget.templateRepository == null && _tryGetClient() == null) {
+      return;
+    }
+    final IServiceTemplateRepository repo =
+        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
+    final res = await repo.fetchTemplateById(templateId);
+    if (!mounted) return;
+    res.when(
+      success: (tpl) {
+        if (tpl != null) {
+          setState(() => _linkedTemplate = tpl);
+        }
+      },
+      failure: (_) {},
+    );
   }
 
   void _initEstimate() {
@@ -174,6 +201,7 @@ class _AdminEstimateBuilderScreenState
         _assignedBay = (info['assigned_bay'] as String?) ?? _assignedBay;
         _odometerKm = (info['odometer'] as int?) ?? _odometerKm;
         _complaint = (info['complaint'] as String?) ?? _complaint;
+        _serviceTemplateId = info['service_template_id'] as String?;
       }
     } else {
       _selectedOrderId = widget.serviceOrderId;
@@ -235,7 +263,7 @@ class _AdminEstimateBuilderScreenState
     final ordersResp = await client
         .from('service_orders')
         .select(
-          'id, order_number, status, created_at, customers(full_name), vehicles(license_plate, make, model)',
+          'id, order_number, status, service_template_id, created_at, customers(full_name), vehicles(license_plate, make, model)',
         )
         .inFilter(
           'status',
@@ -385,12 +413,37 @@ class _AdminEstimateBuilderScreenState
                 (orderData['assigned_bay'] as String?) ?? 'Unassigned';
             _odometerKm = (orderData['odometer'] as int?) ?? 0;
             _findings = parsedFindings;
+            final directTemplateId = orderData['service_template_id'] as String?;
+            if (directTemplateId != null && directTemplateId.isNotEmpty) {
+              _serviceTemplateId = directTemplateId;
+            }
           }
         },
         failure: (err) {
           _errorMessage = err.message;
         },
       );
+
+      if ((_serviceTemplateId == null || _serviceTemplateId!.isEmpty) &&
+          orderId.isNotEmpty) {
+        try {
+          final tplRow = await client
+              .from('service_orders')
+              .select('service_template_id')
+              .eq('id', orderId)
+              .maybeSingle();
+          final fetchedTplId = tplRow?['service_template_id'] as String?;
+          if (fetchedTplId != null && fetchedTplId.isNotEmpty) {
+            _serviceTemplateId = fetchedTplId;
+          }
+        } catch (_) {}
+      }
+
+      if (_serviceTemplateId != null && _serviceTemplateId!.isNotEmpty) {
+        await _loadLinkedTemplate(_serviceTemplateId!);
+      } else if (mounted) {
+        _linkedTemplate = null;
+      }
 
       if (preloadedEstimateById != null) {
         final itemsResult =
@@ -506,6 +559,65 @@ class _AdminEstimateBuilderScreenState
       _items.add(newItem);
     });
     _recalculateTotals();
+  }
+
+  void _applyTemplateLines() {
+    final tpl = _linkedTemplate;
+    if (!_isEditable || tpl == null || tpl.defaultEstimateItems.isEmpty) {
+      return;
+    }
+
+    final existingSignatures = _items
+        .map(
+          (i) =>
+              '${i.itemType.toDbString()}::${i.description.trim().toLowerCase()}',
+        )
+        .toSet();
+
+    var addedCount = 0;
+    final nowMicros = DateTime.now().microsecondsSinceEpoch;
+    final appended = <EstimateItemModel>[];
+
+    for (var i = 0; i < tpl.defaultEstimateItems.length; i++) {
+      final line = tpl.defaultEstimateItems[i];
+      final itemType = EstimateItemType.fromString(line.itemType);
+      final sig =
+          '${itemType.toDbString()}::${line.description.trim().toLowerCase()}';
+      if (existingSignatures.add(sig)) {
+        appended.add(
+          EstimateItemModel.create(
+            id: 'temp-tpl-${nowMicros}_$i',
+            estimateId: _estimate.id,
+            itemType: itemType,
+            description: line.description,
+            quantity: line.quantity,
+            unitPriceCents: line.unitPriceCents,
+            isOptional: false,
+          ),
+        );
+        addedCount++;
+      }
+    }
+
+    if (appended.isNotEmpty) {
+      setState(() {
+        _items.addAll(appended);
+      });
+      _recalculateTotals();
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            addedCount > 0
+                ? 'Added $addedCount template line(s) from ${tpl.name}.'
+                : 'All template lines from ${tpl.name} are already included.',
+          ),
+          backgroundColor: addedCount > 0 ? AppColors.success : AppColors.info,
+        ),
+      );
+    }
   }
 
   void _removeItem(int index) {
@@ -1250,23 +1362,38 @@ class _AdminEstimateBuilderScreenState
                   ),
                 ],
               ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? AppColors.surfaceElevatedDark
-                      : AppColors.surfaceElevatedLight,
-                  borderRadius: AppSpacing.roundedSmall,
-                  border: Border.all(color: borderColor),
-                ),
-                child: Text(
-                  _orderNumber,
-                  style: AppTypography.telemetryMedium(
-                    color: AppColors.racingRed,
-                    fontWeight: FontWeight.w700,
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (_linkedTemplate != null)
+                    KeyedSubtree(
+                      key: const Key('badge_estimate_linked_template'),
+                      child: StatusBadge.info(
+                        _linkedTemplate!.name,
+                        icon: Icons.layers_outlined,
+                      ),
+                    ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? AppColors.surfaceElevatedDark
+                          : AppColors.surfaceElevatedLight,
+                      borderRadius: AppSpacing.roundedSmall,
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Text(
+                      _orderNumber,
+                      style: AppTypography.telemetryMedium(
+                        color: AppColors.racingRed,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -1618,6 +1745,61 @@ class _AdminEstimateBuilderScreenState
             ],
           ),
           const Divider(height: 24),
+          if (_isEditable &&
+              _linkedTemplate != null &&
+              _linkedTemplate!.defaultEstimateItems.isNotEmpty) ...[
+            Container(
+              key: const Key('banner_apply_template_lines'),
+              padding: const EdgeInsets.all(12),
+              margin: const EdgeInsets.only(bottom: 14),
+              decoration: BoxDecoration(
+                color: AppColors.info.withValues(alpha: 0.10),
+                borderRadius: AppSpacing.roundedSmall,
+                border: Border.all(
+                  color: AppColors.info.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.layers_outlined,
+                        size: 18,
+                        color: AppColors.info,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '${_linkedTemplate!.name}: ${_linkedTemplate!.defaultEstimateItems.length} standard line(s) available',
+                          style: AppTypography.bodySmall(
+                            color: textColor,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('btn_apply_template_lines'),
+                    onPressed: _applyTemplateLines,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                      foregroundColor: AppColors.info,
+                      side: const BorderSide(color: AppColors.info),
+                    ),
+                    icon: const Icon(Icons.playlist_add, size: 18),
+                    label: const Text('Apply Template Lines'),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_items.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 24),

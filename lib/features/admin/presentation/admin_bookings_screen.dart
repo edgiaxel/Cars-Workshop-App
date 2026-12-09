@@ -10,7 +10,9 @@ import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart'
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/bookings/data/models/booking_model.dart';
 import 'package:pitmate/features/bookings/data/repositories/booking_repository.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
@@ -22,10 +24,12 @@ class AdminBookingsScreen extends ConsumerStatefulWidget {
   const AdminBookingsScreen({
     super.key,
     this.bookingRepository,
+    this.templateRepository,
     this.initialBookings,
   });
 
   final BookingRepository? bookingRepository;
+  final IServiceTemplateRepository? templateRepository;
   final List<BookingModel>? initialBookings;
 
   @override
@@ -68,25 +72,29 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
     }
   }
 
-  Future<void> _loadBookings() async {
+  Future<void> _loadBookings({bool silent = false}) async {
     if (widget.bookingRepository == null && !_hasSupabase) {
       if (mounted) setState(() => _isLoading = false);
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final loaded = await _repo.fetchAdminBookings();
       if (mounted) {
         setState(() {
           _bookings = loaded;
           _isLoading = false;
+          _errorMessage = null;
         });
       }
     } catch (e) {
+      if (silent && _bookings.isNotEmpty) return;
       if (mounted) {
         setState(() {
           _errorMessage = e.toString().replaceAll('Exception: ', '');
@@ -318,6 +326,8 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
       backgroundColor: Colors.transparent,
       builder: (modalCtx) => CustomerIntakeModal(
         booking: booking,
+        initialTemplateId: booking?.serviceTemplateId,
+        templateRepository: widget.templateRepository,
         onIntakeCompleted: (order) {
           _loadBookings();
         },
@@ -383,6 +393,15 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (prev, next) {
+        if (prev != null && next != prev) {
+          _loadBookings(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
     final auth = ref.watch(authNotifierProvider);
@@ -404,6 +423,7 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
       return (b.customerName?.toLowerCase().contains(q) ?? false) ||
           (b.customerPhone?.contains(q) ?? false) ||
           (b.vehiclePlate?.toLowerCase().contains(q) ?? false) ||
+          (b.serviceTemplateName?.toLowerCase().contains(q) ?? false) ||
           b.serviceType.toLowerCase().contains(q) ||
           b.id.toLowerCase().contains(q);
     }).toList();
@@ -878,6 +898,25 @@ class _AdminBookingsScreenState extends ConsumerState<AdminBookingsScreen> {
               ),
             ),
           ),
+          if (booking.serviceTemplateName != null &&
+              booking.serviceTemplateName!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                StatusBadge.info(
+                  booking.serviceTemplateName!.trim(),
+                  icon: Icons.layers_outlined,
+                ),
+              ].map((badge) {
+                return KeyedSubtree(
+                  key: Key('booking-template-pill-${booking.id}'),
+                  child: badge,
+                );
+              }).toList(),
+            ),
+          ],
           if (booking.customerNotes != null && booking.customerNotes!.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/features/workshop/data/models/workshop_bay_model.dart';
 import 'package:pitmate/features/workshop/data/repositories/workshop_bay_repository.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
@@ -17,6 +20,7 @@ class DispatchOperationsModal extends StatefulWidget {
     required this.onDispatched,
     this.operationsRepository,
     this.bayRepository,
+    this.templateRepository,
     this.initialMechanics,
     this.initialBays,
     this.initialApprovedItems,
@@ -27,6 +31,7 @@ class DispatchOperationsModal extends StatefulWidget {
   final VoidCallback onDispatched;
   final ServiceOperationsRepository? operationsRepository;
   final WorkshopBayRepository? bayRepository;
+  final IServiceTemplateRepository? templateRepository;
   final List<Map<String, dynamic>>? initialMechanics;
   final List<WorkshopBayModel>? initialBays;
   final List<Map<String, dynamic>>? initialApprovedItems;
@@ -78,12 +83,15 @@ class _DraftOperation {
 class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
   late final ServiceOperationsRepository _operationsRepo;
   late final WorkshopBayRepository _bayRepo;
+  IServiceTemplateRepository? _templateRepo;
+  bool _didInitTemplate = false;
 
   bool _isLoadingData = true;
   bool _isSubmitting = false;
   bool _isAlreadyFullyDispatched = false;
   String? _loadError;
 
+  ServiceTemplateModel? _linkedTemplate;
   List<Map<String, dynamic>> _mechanics = [];
   List<WorkshopBayModel> _bays = [];
   int? _selectedBayNumber;
@@ -100,6 +108,99 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
       _initFromInjectedData();
     } else {
       _loadDispatchContext();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_didInitTemplate) {
+      _didInitTemplate = true;
+      _templateRepo = widget.templateRepository ?? _resolveTemplateRepository();
+      _loadLinkedTemplate();
+    }
+  }
+
+  IServiceTemplateRepository _resolveTemplateRepository() {
+    try {
+      return ProviderScope.containerOf(context, listen: false)
+          .read(serviceTemplateRepositoryProvider);
+    } catch (_) {
+      return ServiceTemplateRepository();
+    }
+  }
+
+  Future<void> _loadLinkedTemplate() async {
+    final tplId = widget.serviceOrder.serviceTemplateId;
+    if (tplId == null || tplId.isEmpty) return;
+    if (widget.templateRepository == null && _tryGetClient() == null) return;
+
+    final res = await _templateRepo?.fetchTemplateById(tplId);
+    if (!mounted || res == null) return;
+    res.when(
+      success: (tpl) {
+        if (tpl != null) {
+          setState(() => _linkedTemplate = tpl);
+        }
+      },
+      failure: (_) {},
+    );
+  }
+
+  void _applyTemplateOperations() {
+    final tpl = _linkedTemplate;
+    if (_isAlreadyFullyDispatched ||
+        tpl == null ||
+        tpl.defaultOperations.isEmpty) {
+      return;
+    }
+
+    final existingTitles = _operations
+        .map((op) => op.titleController.text.trim().toLowerCase())
+        .where((t) => t.isNotEmpty)
+        .toSet();
+
+    var addedCount = 0;
+    final appended = <_DraftOperation>[];
+    for (final bp in tpl.defaultOperations) {
+      final normalized = bp.title.trim().toLowerCase();
+      if (normalized.isEmpty) continue;
+      if (existingTitles.add(normalized)) {
+        appended.add(
+          _DraftOperation(
+            title: bp.title,
+            description: bp.description,
+            estimatedDurationMinutes: bp.estimatedDurationMinutes,
+            priority: 'medium',
+            checklists: bp.checklists.isNotEmpty
+                ? List<String>.from(bp.checklists)
+                : [
+                    'Verify component tolerances & safety',
+                    'Complete operation & torque verification',
+                  ],
+          ),
+        );
+        addedCount++;
+      }
+    }
+
+    if (appended.isNotEmpty) {
+      setState(() {
+        _operations.addAll(appended);
+      });
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            addedCount > 0
+                ? 'Added $addedCount operation(s) from ${tpl.name}.'
+                : 'All template operations from ${tpl.name} are already listed.',
+          ),
+          backgroundColor: addedCount > 0 ? AppColors.success : AppColors.info,
+        ),
+      );
     }
   }
 
@@ -565,11 +666,22 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${widget.serviceOrder.orderNumber} • ${widget.serviceOrder.vehicleDescription}',
+                          '${widget.serviceOrder.orderNumber} - ${widget.serviceOrder.vehicleDescription}',
                           style: AppTypography.telemetrySmall(
                             color: AppColors.accentRed,
                           ),
                         ),
+                        if (_linkedTemplate != null ||
+                            (widget.serviceOrder.serviceTemplateName ?? '')
+                                .trim()
+                                .isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          StatusBadge.info(
+                            _linkedTemplate?.name ??
+                                widget.serviceOrder.serviceTemplateName!,
+                            icon: Icons.layers_outlined,
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -682,6 +794,76 @@ class _DispatchOperationsModalState extends State<DispatchOperationsModal> {
                                 const SizedBox(height: 16),
                                 _buildHelperMechanicsSelector(isDark, textColor),
                                 const SizedBox(height: 20),
+                                if (!_isAlreadyFullyDispatched &&
+                                    _linkedTemplate != null &&
+                                    _linkedTemplate!
+                                        .defaultOperations.isNotEmpty) ...[
+                                  Container(
+                                    key: const Key(
+                                      'banner_apply_template_operations',
+                                    ),
+                                    padding: const EdgeInsets.all(12),
+                                    margin: const EdgeInsets.only(bottom: 12),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          AppColors.info.withValues(alpha: 0.1),
+                                      borderRadius: AppSpacing.roundedSmall,
+                                      border: Border.all(
+                                        color: AppColors.info
+                                            .withValues(alpha: 0.35),
+                                      ),
+                                    ),
+                                    child: Wrap(
+                                      spacing: 12,
+                                      runSpacing: 8,
+                                      alignment: WrapAlignment.spaceBetween,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
+                                              Icons.layers_outlined,
+                                              size: 18,
+                                              color: AppColors.info,
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Flexible(
+                                              child: Text(
+                                                '${_linkedTemplate!.name}: ${_linkedTemplate!.defaultOperations.length} blueprint operation(s)',
+                                                style: AppTypography.bodySmall(
+                                                  color: textColor,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        OutlinedButton.icon(
+                                          key: const Key(
+                                            'btn_apply_template_operations',
+                                          ),
+                                          style: OutlinedButton.styleFrom(
+                                            minimumSize: const Size(44, 44),
+                                            foregroundColor: AppColors.info,
+                                            side: const BorderSide(
+                                              color: AppColors.info,
+                                            ),
+                                          ),
+                                          onPressed: _applyTemplateOperations,
+                                          icon: const Icon(
+                                            Icons.playlist_add,
+                                            size: 18,
+                                          ),
+                                          label: const Text(
+                                            'Apply Template Operations',
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 Wrap(
                                   alignment: WrapAlignment.spaceBetween,
                                   crossAxisAlignment: WrapCrossAlignment.center,

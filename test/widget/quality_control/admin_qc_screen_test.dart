@@ -7,6 +7,8 @@ import 'package:pitmate/features/quality_control/data/models/qc_inspection_model
 import 'package:pitmate/features/quality_control/data/repositories/qc_repository.dart';
 import 'package:pitmate/features/quality_control/presentation/admin_qc_screen.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class FakeQcRepository implements IQcRepository {
   FakeQcRepository({
@@ -526,6 +528,123 @@ void main() {
             .readOnly,
         isTrue,
       );
+      expect(find.byKey(const Key('btn_add_custom_qc_check')), findsNothing);
+    });
+
+    testWidgets(
+        'M10: dynamic PASS ALL N CHECKS, template chip, and + Custom QC Check at 320px',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 812);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final scopedOrder = testOrder.copyWith(
+        serviceTemplateId: 'tpl-oil',
+        serviceTemplateName: 'Oil Change Service',
+        workflowMode: 'scoped',
+      );
+      final scopedItems = [
+        const QcChecklistItemModel(
+          id: 'qc-oil-1',
+          qcInspectionId: 'qc-scoped-1',
+          category: 'Fluids',
+          itemName: 'Oil level verified on dipstick',
+          isPassed: false,
+        ),
+        const QcChecklistItemModel(
+          id: 'qc-oil-2',
+          qcInspectionId: 'qc-scoped-1',
+          category: 'Safety',
+          itemName: 'Oil cap secured & drain plug dry',
+          isPassed: true,
+        ),
+      ];
+      final scopedInspection = testInspection.copyWith(
+        id: 'qc-scoped-1',
+        items: scopedItems,
+        serviceOrder: scopedOrder,
+      );
+
+      final repo = FakeQcRepository(
+        pendingOrders: [scopedOrder],
+        inspection: scopedInspection,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminQcScreen(
+              repository: repo,
+              templateRepository: _FakeQcTemplateRepository(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('qc_template_scope_chip')), findsOneWidget);
+      expect(find.text('OIL CHANGE SERVICE'), findsOneWidget);
+      expect(find.text('PASS ALL 2 CHECKS'), findsOneWidget);
+      expect(find.byKey(const Key('btn_add_custom_qc_check')), findsOneWidget);
+
+      final addCustomBtn = find.byKey(const Key('btn_add_custom_qc_check'));
+      await tester.ensureVisible(addCustomBtn);
+      await tester.tap(addCustomBtn);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('input_custom_qc_item_name')),
+        'Under-tray bolts torqued',
+      );
+      await tester.tap(find.byKey(const Key('btn_confirm_add_custom_qc')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Under-tray bolts torqued'), findsOneWidget);
+      expect(find.text('PASS ALL 3 CHECKS'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
+}
+
+class _FakeQcTemplateRepository implements IServiceTemplateRepository {
+  @override
+  Future<Result<ServiceTemplateModel?>> fetchTemplateById(String id) async =>
+      const Result.success(null);
+
+  @override
+  Future<Result<List<ServiceTemplateModel>>> fetchTemplates({
+    bool activeOnly = true,
+  }) async =>
+      const Result.success([]);
+
+  @override
+  Future<Result<ServiceTemplateModel>> toggleActive({
+    required String templateId,
+    required bool isActive,
+  }) async =>
+      throw UnimplementedError();
+
+  @override
+  Future<Result<ServiceTemplateModel>> upsertTemplate({
+    String? id,
+    String? code,
+    required String name,
+    TemplateKind templateKind = TemplateKind.template,
+    String category = 'general',
+    String? description,
+    int estimatedDurationMinutes = 60,
+    int baseLaborPriceCents = 0,
+    required List<InspectionCheckItem> inspectionItems,
+    List<TemplateEstimateLine> defaultEstimateItems = const [],
+    List<TemplateOperationBlueprint> defaultOperations = const [],
+    List<TemplateQcItem> defaultQcItems = const [],
+    bool isActive = true,
+    int sortOrder = 100,
+  }) async =>
+      throw UnimplementedError();
 }

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pitmate/app/router/route_paths.dart';
+import 'package:pitmate/core/utils/result.dart';
 import 'package:pitmate/features/admin/presentation/admin_overview_screen.dart';
 import 'package:pitmate/features/admin/presentation/admin_workshop_floor_screen.dart';
 import 'package:pitmate/features/admin/presentation/widgets/dispatch_operations_modal.dart';
@@ -10,6 +11,8 @@ import 'package:pitmate/features/service_operations/data/models/service_order_ta
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
 import 'package:pitmate/features/service_orders/data/models/service_order_model.dart';
 import 'package:pitmate/features/service_orders/data/repositories/service_order_repository.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/features/workshop/data/models/workshop_bay_model.dart';
 import 'package:pitmate/features/workshop/data/repositories/workshop_bay_repository.dart';
 
@@ -186,6 +189,48 @@ class _FakeServiceOperationsRepository extends ServiceOperationsRepository {
     findingsStore[idx] = updated;
     return updated;
   }
+}
+
+class _FakeFloorTemplateRepository implements IServiceTemplateRepository {
+  _FakeFloorTemplateRepository(this.templates);
+
+  final List<ServiceTemplateModel> templates;
+
+  @override
+  Future<Result<List<ServiceTemplateModel>>> fetchTemplates({
+    bool activeOnly = true,
+  }) async =>
+      Result.success(templates);
+
+  @override
+  Future<Result<ServiceTemplateModel?>> fetchTemplateById(String id) async =>
+      Result.success(templates.where((t) => t.id == id).firstOrNull);
+
+  @override
+  Future<Result<ServiceTemplateModel>> toggleActive({
+    required String templateId,
+    required bool isActive,
+  }) async =>
+      Result.success(templates.first);
+
+  @override
+  Future<Result<ServiceTemplateModel>> upsertTemplate({
+    String? id,
+    String? code,
+    required String name,
+    TemplateKind templateKind = TemplateKind.template,
+    String category = 'general',
+    String? description,
+    int estimatedDurationMinutes = 60,
+    int baseLaborPriceCents = 0,
+    required List<InspectionCheckItem> inspectionItems,
+    List<TemplateEstimateLine> defaultEstimateItems = const [],
+    List<TemplateOperationBlueprint> defaultOperations = const [],
+    List<TemplateQcItem> defaultQcItems = const [],
+    bool isActive = true,
+    int sortOrder = 100,
+  }) async =>
+      Result.success(templates.first);
 }
 
 void main() {
@@ -811,4 +856,135 @@ void main() {
 
     expect(find.text('OVERVIEW_INSPECTION_TARGET'), findsOneWidget);
   });
+
+  testWidgets(
+    'DispatchOperationsModal applies template operations without overwriting existing items',
+    (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(1280, 1024);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final now = DateTime(2026, 12, 9);
+      final opsRepo = _FakeServiceOperationsRepository();
+      final bayRepo = _FakeBayRepository([]);
+      final templateRepo = _FakeFloorTemplateRepository([
+        ServiceTemplateModel(
+          id: 'tpl-brake',
+          code: 'TPL-BRAKE',
+          name: 'Brake Service Inspection',
+          templateKind: TemplateKind.template,
+          category: 'brakes',
+          description: 'Pads and hydraulic flush',
+          estimatedDurationMinutes: 45,
+          baseLaborPriceCents: 25000000,
+          inspectionItems: const [
+            InspectionCheckItem(
+              category: 'Brakes & Suspension',
+              itemName: 'Front Brake Pads',
+            ),
+          ],
+          defaultOperations: const [
+            TemplateOperationBlueprint(
+              title: 'Brake Rotor Resurfacing',
+              estimatedDurationMinutes: 30,
+              checklists: ['Measure rotor runout'],
+            ),
+            TemplateOperationBlueprint(
+              title: 'Hydraulic Fluid Bleed',
+              estimatedDurationMinutes: 25,
+              checklists: ['Bleed caliper lines'],
+            ),
+          ],
+          isActive: true,
+          sortOrder: 20,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ]);
+
+      final order = ServiceOrderModel(
+        id: 'so-tpl-disp',
+        orderNumber: 'SO-2026-0601',
+        customerId: 'cust-1',
+        vehicleId: 'veh-1',
+        odometer: 32000,
+        customerComplaint: 'Soft brake pedal',
+        status: 'estimate_approved',
+        assignedBay: 'Bay 2',
+        serviceTemplateId: 'tpl-brake',
+        createdAt: now,
+        updatedAt: now,
+        customerName: 'Alex Pratama',
+        vehiclePlate: 'B 6010 BRK',
+        vehicleModel: 'Civic Type R',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DispatchOperationsModal(
+              serviceOrder: order,
+              operationsRepository: opsRepo,
+              bayRepository: bayRepo,
+              templateRepository: templateRepo,
+              initialMechanics: const [
+                {'id': 'mech-1', 'full_name': 'Charles Leclerc'},
+              ],
+              initialBays: [
+                WorkshopBayModel(
+                  id: 'bay-2',
+                  bayNumber: 2,
+                  name: 'Bay 2 - General Repair',
+                  status: BayStatus.occupied,
+                  currentServiceOrderId: 'so-tpl-disp',
+                  createdAt: now,
+                  updatedAt: now,
+                ),
+              ],
+              initialApprovedItems: const [
+                {
+                  'id': 'item-existing-1',
+                  'item_type': 'labor',
+                  'description': 'Brake Rotor Resurfacing',
+                  'quantity': 1,
+                },
+              ],
+              onDispatched: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('banner_apply_template_operations')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Brake Service Inspection'), findsWidgets);
+
+      final applyOpsBtn = find.byKey(
+        const Key('btn_apply_template_operations'),
+      );
+      await tester.ensureVisible(applyOpsBtn);
+      await tester.tap(applyOpsBtn);
+      await tester.pumpAndSettle();
+
+      // Existing approved line kept once; missing template blueprint op appended
+      expect(find.text('Brake Rotor Resurfacing'), findsOneWidget);
+      expect(find.text('Hydraulic Fluid Bleed'), findsOneWidget);
+
+      final dispatchBtn = find.byKey(const Key('btn_confirm_dispatch'));
+      await tester.ensureVisible(dispatchBtn);
+      await tester.tap(dispatchBtn);
+      await tester.pumpAndSettle();
+
+      expect(opsRepo.capturedTasks.length, 2);
+      expect(
+        opsRepo.capturedTasks.map((t) => t['title']).toList(),
+        containsAll(['Brake Rotor Resurfacing', 'Hydraulic Fluid Bleed']),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
