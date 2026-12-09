@@ -90,6 +90,9 @@ class CustomerTrackingSummary {
     this.timeline = const [],
     this.tasks = const [],
     this.findings = const [],
+    this.hasPendingEstimate = false,
+    this.pendingEstimateId,
+    this.pendingEstimateIsSupplementary = false,
     this.invoiceId,
     this.invoiceNumber,
     this.invoiceStatus,
@@ -112,6 +115,9 @@ class CustomerTrackingSummary {
   final List<TrackingTimelineStage> timeline;
   final List<TrackingTaskItem> tasks;
   final List<TrackingFindingItem> findings;
+  final bool hasPendingEstimate;
+  final String? pendingEstimateId;
+  final bool pendingEstimateIsSupplementary;
   final String? invoiceId;
   final String? invoiceNumber;
   final String? invoiceStatus;
@@ -155,6 +161,9 @@ class CustomerTrackingSummary {
       timeline: timelineList,
       tasks: tasksList,
       findings: findingsList,
+      hasPendingEstimate: (json['has_pending_estimate'] as bool?) ?? false,
+      pendingEstimateId: json['pending_estimate_id'] as String?,
+      pendingEstimateIsSupplementary: (json['pending_estimate_is_supplementary'] as bool?) ?? false,
       invoiceId: inv?['id'] as String?,
       invoiceNumber: inv?['invoice_number'] as String?,
       invoiceStatus: inv?['status'] as String?,

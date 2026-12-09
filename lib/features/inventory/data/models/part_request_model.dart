@@ -17,6 +17,9 @@ class PartRequestModel {
   final String? partName;
   final String? partUnit;
   final String? requestedByName;
+  final String? orderNumber;
+  final String? vehiclePlate;
+  final String? taskTitle;
 
   const PartRequestModel({
     required this.id,
@@ -34,6 +37,9 @@ class PartRequestModel {
     this.partName,
     this.partUnit,
     this.requestedByName,
+    this.orderNumber,
+    this.vehiclePlate,
+    this.taskTitle,
   });
 
   bool get isPending => status == 'pending';
@@ -60,6 +66,10 @@ class PartRequestModel {
       requesterName = pr['full_name'] as String?;
     }
 
+    final orderJson = json['service_orders'];
+    final vehicleJson = orderJson is Map ? orderJson['vehicles'] : null;
+    final taskJson = json['service_order_tasks'];
+
     return PartRequestModel(
       id: json['id'] as String? ?? '',
       serviceOrderId: json['service_order_id'] as String? ?? '',
@@ -80,6 +90,9 @@ class PartRequestModel {
       partName: name,
       partUnit: unit,
       requestedByName: requesterName,
+      orderNumber: orderJson is Map ? orderJson['order_number'] as String? : null,
+      vehiclePlate: vehicleJson is Map ? vehicleJson['license_plate'] as String? : null,
+      taskTitle: taskJson is Map ? taskJson['title'] as String? : null,
     );
   }
 }

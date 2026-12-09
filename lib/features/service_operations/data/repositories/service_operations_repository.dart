@@ -225,4 +225,97 @@ class ServiceOperationsRepository {
         .map((row) => AdditionalFindingModel.fromJson(row as Map<String, dynamic>))
         .toList();
   }
+
+  /// Fetches assistance requests with requester, helper, task, and order metadata.
+  Future<List<TaskAssistanceRequestModel>> fetchAssistanceRequests({
+    String? serviceOrderId,
+    String? taskId,
+    String? status,
+  }) async {
+    var query = _supabase.from('task_assistance_requests').select(
+      '*, '
+      'requester:profiles!requested_by(full_name), '
+      'helper:profiles!helper_mechanic_id(full_name), '
+      'task:service_order_tasks!task_id(id, title, service_order_id, '
+      'service_orders(id, order_number, status, assigned_bay, vehicles(license_plate)))',
+    );
+
+    if (taskId != null && taskId.isNotEmpty) {
+      query = query.eq('task_id', taskId);
+    }
+    if (status != null && status.isNotEmpty && status != 'all') {
+      query = query.eq('status', status);
+    }
+
+    final response = await query.order('created_at', ascending: false);
+    final items = (response as List)
+        .map((row) => TaskAssistanceRequestModel.fromJson(row as Map<String, dynamic>))
+        .toList();
+
+    if (serviceOrderId != null && serviceOrderId.isNotEmpty) {
+      return items.where((item) => item.serviceOrderId == serviceOrderId).toList();
+    }
+    return items;
+  }
+
+  /// Admin resolves or assigns a helper to a task assistance request via RPC.
+  Future<TaskAssistanceRequestModel> resolveAssistanceRequest({
+    required String requestId,
+    String status = 'resolved',
+    String? helperId,
+  }) async {
+    final response = await _supabase.rpc(
+      'resolve_task_assistance',
+      params: {
+        'p_request_id': requestId,
+        'p_status': status,
+        'p_helper_id': helperId,
+      },
+    );
+    return TaskAssistanceRequestModel.fromJson(
+      Map<String, dynamic>.from(response as Map),
+    );
+  }
+
+  /// Admin Floor Monitor query for active additional findings across service orders.
+  Future<List<AdditionalFindingModel>> fetchAllActiveAdditionalFindings({
+    String? serviceOrderId,
+    bool includeResolved = false,
+  }) async {
+    var query = _supabase.from('service_order_additional_findings').select(
+      '*, '
+      'reporter:profiles!reported_by(full_name), '
+      'task:service_order_tasks!task_id(title), '
+      'order:service_orders!service_order_id(id, order_number, status, assigned_bay, vehicles(license_plate))',
+    );
+
+    if (serviceOrderId != null && serviceOrderId.isNotEmpty) {
+      query = query.eq('service_order_id', serviceOrderId);
+    }
+    if (!includeResolved) {
+      query = query.inFilter('status', ['reported', 'reviewed']);
+    }
+
+    final response = await query.order('created_at', ascending: false);
+    return (response as List)
+        .map((row) => AdditionalFindingModel.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Admin updates an additional finding status (reported/reviewed/estimated/resolved/dismissed).
+  Future<AdditionalFindingModel> updateAdditionalFindingStatus({
+    required String findingId,
+    required String status,
+  }) async {
+    final response = await _supabase.rpc(
+      'update_additional_finding_status',
+      params: {
+        'p_finding_id': findingId,
+        'p_status': status,
+      },
+    );
+    return AdditionalFindingModel.fromJson(
+      Map<String, dynamic>.from(response as Map),
+    );
+  }
 }

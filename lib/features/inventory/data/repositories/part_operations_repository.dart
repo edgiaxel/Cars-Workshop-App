@@ -64,7 +64,13 @@ class PartOperationsRepository {
 
   /// Fetches pending or recent part requests for workshop floor.
   Future<List<PartRequestModel>> fetchRequests({String? serviceOrderId, String? status}) async {
-    var query = _supabase.from('part_requests').select('*, parts(sku, name, unit_of_measurement), profiles(full_name)');
+    var query = _supabase.from('part_requests').select(
+      '*, '
+      'parts(sku, name, unit_of_measurement), '
+      'profiles!requested_by(full_name), '
+      'service_orders(order_number, vehicles(license_plate)), '
+      'service_order_tasks(title)',
+    );
 
     if (serviceOrderId != null && serviceOrderId.isNotEmpty) {
       query = query.eq('service_order_id', serviceOrderId);
@@ -103,10 +109,32 @@ class PartOperationsRepository {
   Future<List<ServiceTaskPartConsumptionModel>> fetchTaskConsumptions(String taskId) async {
     final response = await _supabase
         .from('service_task_part_consumptions')
-        .select('*, parts(sku, name, unit_of_measurement)')
+        .select('*, parts(sku, name, unit_of_measurement), recorder:profiles!recorded_by(full_name)')
         .eq('task_id', taskId)
         .order('created_at', ascending: false);
 
+    return (response as List)
+        .map((row) => ServiceTaskPartConsumptionModel.fromJson(row as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Fetches recent recorded part consumption and return entries for workshop coordination.
+  Future<List<ServiceTaskPartConsumptionModel>> fetchAllConsumptions({
+    String? serviceOrderId,
+  }) async {
+    var query = _supabase.from('service_task_part_consumptions').select(
+      '*, '
+      'parts(sku, name, unit_of_measurement), '
+      'recorder:profiles!recorded_by(full_name), '
+      'service_orders(order_number, vehicles(license_plate)), '
+      'service_order_tasks(title)',
+    );
+
+    if (serviceOrderId != null && serviceOrderId.isNotEmpty) {
+      query = query.eq('service_order_id', serviceOrderId);
+    }
+
+    final response = await query.order('created_at', ascending: false).limit(50);
     return (response as List)
         .map((row) => ServiceTaskPartConsumptionModel.fromJson(row as Map<String, dynamic>))
         .toList();

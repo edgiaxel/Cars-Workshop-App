@@ -16,6 +16,10 @@ class ServiceTaskPartConsumptionModel {
   final String? partSku;
   final String? partName;
   final String? partUnit;
+  final String? recordedByName;
+  final String? orderNumber;
+  final String? vehiclePlate;
+  final String? taskTitle;
 
   const ServiceTaskPartConsumptionModel({
     required this.id,
@@ -32,6 +36,10 @@ class ServiceTaskPartConsumptionModel {
     this.partSku,
     this.partName,
     this.partUnit,
+    this.recordedByName,
+    this.orderNumber,
+    this.vehiclePlate,
+    this.taskTitle,
   });
 
   factory ServiceTaskPartConsumptionModel.fromJson(Map<String, dynamic> json) {
@@ -44,6 +52,11 @@ class ServiceTaskPartConsumptionModel {
       name = p['name'] as String?;
       unit = p['unit_of_measurement'] as String?;
     }
+
+    final recorderJson = json['recorder'] ?? json['profiles'];
+    final orderJson = json['service_orders'];
+    final vehicleJson = orderJson is Map ? orderJson['vehicles'] : null;
+    final taskJson = json['service_order_tasks'];
 
     return ServiceTaskPartConsumptionModel(
       id: json['id'] as String? ?? '',
@@ -62,6 +75,10 @@ class ServiceTaskPartConsumptionModel {
       partSku: sku,
       partName: name,
       partUnit: unit,
+      recordedByName: recorderJson is Map ? recorderJson['full_name'] as String? : null,
+      orderNumber: orderJson is Map ? orderJson['order_number'] as String? : null,
+      vehiclePlate: vehicleJson is Map ? vehicleJson['license_plate'] as String? : null,
+      taskTitle: taskJson is Map ? taskJson['title'] as String? : null,
     );
   }
 }

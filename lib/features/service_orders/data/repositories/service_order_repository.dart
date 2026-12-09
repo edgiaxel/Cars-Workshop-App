@@ -18,6 +18,7 @@ class ServiceOrderRepository {
     String? fuelLevel,
     String? initialNotes,
     String assignedBay = 'Bay 01',
+    String? mechanicId,
   }) async {
     final response = await _supabase.rpc(
       'create_service_order_intake',
@@ -31,6 +32,7 @@ class ServiceOrderRepository {
         'p_fuel_level': fuelLevel,
         'p_initial_notes': initialNotes,
         'p_assigned_bay': assignedBay,
+        if (mechanicId != null && mechanicId.isNotEmpty) 'p_mechanic_id': mechanicId,
       },
     );
 

@@ -155,6 +155,12 @@ class AdditionalFindingModel {
     this.severity = 'medium',
     this.status = 'reported',
     required this.createdAt,
+    this.reportedByName,
+    this.orderNumber,
+    this.vehiclePlate,
+    this.taskTitle,
+    this.serviceOrderStatus,
+    this.assignedBay,
   });
 
   final String id;
@@ -167,8 +173,23 @@ class AdditionalFindingModel {
   final String status;
   final DateTime createdAt;
 
+  // Optional joined fields for Admin Floor Monitor / Inspection Review
+  final String? reportedByName;
+  final String? orderNumber;
+  final String? vehiclePlate;
+  final String? taskTitle;
+  final String? serviceOrderStatus;
+  final String? assignedBay;
+
+  bool get isResolved => status == 'resolved' || status == 'dismissed' || status == 'estimated';
+
   factory AdditionalFindingModel.fromJson(Map<String, dynamic> json) {
     final createdAtRaw = json['created_at'];
+    final reporterJson = json['reporter'] ?? json['profiles'];
+    final orderJson = json['order'] ?? json['service_orders'];
+    final taskJson = json['task'] ?? json['service_order_tasks'];
+    final vehicleJson = orderJson is Map ? orderJson['vehicles'] : null;
+
     return AdditionalFindingModel(
       id: json['id'] as String? ?? '',
       serviceOrderId: json['service_order_id'] as String? ?? '',
@@ -179,6 +200,83 @@ class AdditionalFindingModel {
       severity: json['severity'] as String? ?? 'medium',
       status: json['status'] as String? ?? 'reported',
       createdAt: createdAtRaw is String ? (DateTime.tryParse(createdAtRaw) ?? DateTime.now()) : DateTime.now(),
+      reportedByName: reporterJson is Map ? reporterJson['full_name'] as String? : null,
+      orderNumber: orderJson is Map ? orderJson['order_number'] as String? : null,
+      serviceOrderStatus: orderJson is Map ? orderJson['status'] as String? : null,
+      assignedBay: orderJson is Map ? orderJson['assigned_bay'] as String? : null,
+      vehiclePlate: vehicleJson is Map ? vehicleJson['license_plate'] as String? : null,
+      taskTitle: taskJson is Map ? taskJson['title'] as String? : null,
+    );
+  }
+}
+
+/// Model for mechanic-submitted task assistance requests coordinated by Workshop Admin.
+class TaskAssistanceRequestModel {
+  const TaskAssistanceRequestModel({
+    required this.id,
+    required this.taskId,
+    required this.requestedBy,
+    this.helperMechanicId,
+    required this.reason,
+    this.status = 'pending',
+    required this.createdAt,
+    this.resolvedAt,
+    this.requesterName,
+    this.helperName,
+    this.taskTitle,
+    this.serviceOrderId,
+    this.orderNumber,
+    this.vehiclePlate,
+    this.assignedBay,
+  });
+
+  final String id;
+  final String taskId;
+  final String requestedBy;
+  final String? helperMechanicId;
+  final String reason;
+  final String status;
+  final DateTime createdAt;
+  final DateTime? resolvedAt;
+
+  // Optional joined fields
+  final String? requesterName;
+  final String? helperName;
+  final String? taskTitle;
+  final String? serviceOrderId;
+  final String? orderNumber;
+  final String? vehiclePlate;
+  final String? assignedBay;
+
+  bool get isPending => status == 'pending';
+  bool get isAccepted => status == 'accepted';
+  bool get isResolved => status == 'resolved';
+
+  factory TaskAssistanceRequestModel.fromJson(Map<String, dynamic> json) {
+    final createdAtRaw = json['created_at'];
+    final resolvedAtRaw = json['resolved_at'];
+    final requesterJson = json['requester'];
+    final helperJson = json['helper'];
+    final taskJson = json['task'] ?? json['service_order_tasks'];
+    final orderJson = taskJson is Map ? taskJson['service_orders'] : null;
+    final vehicleJson = orderJson is Map ? orderJson['vehicles'] : null;
+
+    return TaskAssistanceRequestModel(
+      id: json['id'] as String? ?? '',
+      taskId: json['task_id'] as String? ?? '',
+      requestedBy: json['requested_by'] as String? ?? '',
+      helperMechanicId: json['helper_mechanic_id'] as String?,
+      reason: json['reason'] as String? ?? '',
+      status: json['status'] as String? ?? 'pending',
+      createdAt: createdAtRaw is String ? (DateTime.tryParse(createdAtRaw) ?? DateTime.now()) : DateTime.now(),
+      resolvedAt: resolvedAtRaw is String ? DateTime.tryParse(resolvedAtRaw) : null,
+      requesterName: requesterJson is Map ? requesterJson['full_name'] as String? : null,
+      helperName: helperJson is Map ? helperJson['full_name'] as String? : null,
+      taskTitle: taskJson is Map ? taskJson['title'] as String? : null,
+      serviceOrderId: taskJson is Map ? taskJson['service_order_id'] as String? : null,
+      orderNumber: orderJson is Map ? orderJson['order_number'] as String? : null,
+      assignedBay: orderJson is Map ? orderJson['assigned_bay'] as String? : null,
+      vehiclePlate: vehicleJson is Map ? vehicleJson['license_plate'] as String? : null,
     );
   }
 }

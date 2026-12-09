@@ -221,17 +221,18 @@ class EstimateRepository implements IEstimateRepository {
   @override
   Future<Result<EstimateModel>> publishEstimate(String estimateId) async {
     try {
-      final response = await _client
-          .from('estimates')
-          .update({
-            'status': EstimateStatus.sent.toDbString(),
-            'updated_at': DateTime.now().toIso8601String(),
-          })
-          .eq('id', estimateId)
-          .select()
-          .single();
+      final response = await _client.rpc(
+        'publish_estimate_to_customer',
+        params: {'p_estimate_id': estimateId},
+      );
 
-      final updated = EstimateModel.fromJson(response);
+      final map = response is Map<String, dynamic>
+          ? response
+          : (response is List && response.isNotEmpty
+              ? Map<String, dynamic>.from(response.first as Map)
+              : <String, dynamic>{});
+
+      final updated = EstimateModel.fromJson(map);
       return Result.success(updated);
     } on sb.PostgrestException catch (e) {
       return Result.failure(

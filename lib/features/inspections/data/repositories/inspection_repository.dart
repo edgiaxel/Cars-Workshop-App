@@ -322,6 +322,68 @@ class InspectionRepository implements IInspectionRepository {
       );
     }
   }
+
+  /// Assigns or reassigns a mechanic to an active inspection session.
+  Future<Result<InspectionModel>> assignInspectionMechanic({
+    required String inspectionId,
+    required String mechanicId,
+  }) async {
+    try {
+      final client = _client;
+      if (client == null) {
+        return const Result.failure(
+          DatabaseException('Supabase client not initialized'),
+        );
+      }
+      final res = await client.rpc(
+        'assign_inspection_mechanic',
+        params: {
+          'p_inspection_id': inspectionId,
+          'p_mechanic_id': mechanicId,
+        },
+      );
+      final map = res is Map<String, dynamic>
+          ? res
+          : (res is List && res.isNotEmpty ? Map<String, dynamic>.from(res.first as Map) : <String, dynamic>{});
+      return Result.success(InspectionModel.fromJson(map));
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to assign mechanic: ${e.message}', code: e.code, originalException: e),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to assign inspection mechanic: $e', originalException: e),
+      );
+    }
+  }
+
+  /// Claims an unassigned inspection and transitions initial service orders to inspection_in_progress.
+  Future<Result<InspectionModel>> claimInspection(String inspectionId) async {
+    try {
+      final client = _client;
+      if (client == null) {
+        return const Result.failure(
+          DatabaseException('Supabase client not initialized'),
+        );
+      }
+      final res = await client.rpc(
+        'claim_inspection',
+        params: {'p_inspection_id': inspectionId},
+      );
+      final map = res is Map<String, dynamic>
+          ? res
+          : (res is List && res.isNotEmpty ? Map<String, dynamic>.from(res.first as Map) : <String, dynamic>{});
+      return Result.success(InspectionModel.fromJson(map));
+    } on sb.PostgrestException catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to claim inspection: ${e.message}', code: e.code, originalException: e),
+      );
+    } catch (e) {
+      return Result.failure(
+        DatabaseException('Failed to claim inspection: $e', originalException: e),
+      );
+    }
+  }
 }
 
 /// Global provider for [IInspectionRepository].
