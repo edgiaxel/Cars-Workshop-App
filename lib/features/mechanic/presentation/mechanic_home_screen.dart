@@ -7,6 +7,7 @@ import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_operations/data/models/service_order_task_model.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
@@ -24,12 +25,14 @@ class MechanicHomeScreen extends ConsumerStatefulWidget {
     this.initialTasks,
     this.operationsRepository,
     this.mechanicIdOverride,
+    this.initialTemplateNamesByOrderId,
   });
 
   final List<Map<String, dynamic>>? initialInspections;
   final List<ServiceOrderTaskModel>? initialTasks;
   final ServiceOperationsRepository? operationsRepository;
   final String? mechanicIdOverride;
+  final Map<String, String>? initialTemplateNamesByOrderId;
 
   @override
   ConsumerState<MechanicHomeScreen> createState() => _MechanicHomeScreenState();
@@ -43,17 +46,47 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
   String? _errorMessage;
   List<Map<String, dynamic>> _inspections = [];
   List<ServiceOrderTaskModel> _tasks = [];
+  Map<String, String> _templateNamesByOrderId = {};
 
   @override
   void initState() {
     super.initState();
+    _templateNamesByOrderId = Map<String, String>.from(
+      widget.initialTemplateNamesByOrderId ?? const {},
+    );
     if (widget.initialInspections != null || widget.initialTasks != null) {
       _inspections = List.from(widget.initialInspections ?? const []);
       _tasks = List.from(widget.initialTasks ?? const []);
+      _seedTemplateNamesFromInspections(_inspections);
       _isLoading = false;
     } else {
       _loadWorkQueue();
     }
+  }
+
+  void _seedTemplateNamesFromInspections(List<Map<String, dynamic>> rows) {
+    for (final row in rows) {
+      final orderId = row['service_order_id'] as String?;
+      if (orderId == null || orderId.isEmpty) continue;
+      final name = _extractInspectionTemplateName(row);
+      if (name != null && name.isNotEmpty) {
+        _templateNamesByOrderId[orderId] = name;
+      }
+    }
+  }
+
+  String? _extractInspectionTemplateName(Map<String, dynamic> row) {
+    final direct = (row['template_name'] as String?)?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    final so = row['service_orders'] as Map<String, dynamic>?;
+    final tplMap = so?['service_templates'];
+    if (tplMap is Map) {
+      final tplName = (tplMap['name'] as String?)?.trim();
+      if (tplName != null && tplName.isNotEmpty) return tplName;
+    }
+    final fallback = (so?['service_template_name'] as String?)?.trim();
+    if (fallback != null && fallback.isNotEmpty) return fallback;
+    return null;
   }
 
   SupabaseClient? _tryGetClient() {
@@ -74,19 +107,21 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     return _tryGetClient()?.auth.currentUser?.id ?? '';
   }
 
-  Future<void> _loadWorkQueue() async {
+  Future<void> _loadWorkQueue({bool silent = false}) async {
     final client = _tryGetClient();
     if (client == null && widget.operationsRepository == null) {
-      if (mounted) {
+      if (mounted && !silent) {
         setState(() => _isLoading = false);
       }
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final mechanicId = _currentMechanicId;
@@ -109,9 +144,9 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
           : client
               .from('inspections')
               .select(
-                'id, service_order_id, mechanic_id, status, summary, created_at, '
-                'service_orders(id, order_number, status, assigned_bay, customer_complaint, '
-                'vehicles(license_plate, make, model, year), customers(full_name))',
+                'id, service_order_id, mechanic_id, status, summary, template_id, template_name, checklist_schema, created_at, '
+                'service_orders(id, order_number, status, assigned_bay, customer_complaint, service_template_id, workflow_mode, '
+                'service_templates(name), vehicles(license_plate, make, model, year), customers(full_name))',
               )
               .inFilter('status', ['assigned', 'in_progress', 'completed', 'reviewed'])
               .or('mechanic_id.is.null,mechanic_id.eq.$mechanicId')
@@ -136,18 +171,57 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
           .toList();
       final loadedTasks = results[1] as List<ServiceOrderTaskModel>;
 
+      final templateLookup = Map<String, String>.from(
+        widget.initialTemplateNamesByOrderId ?? const {},
+      );
+      for (final row in rawInspections) {
+        final orderId = row['service_order_id'] as String?;
+        final name = _extractInspectionTemplateName(row);
+        if (orderId != null && orderId.isNotEmpty && name != null && name.isNotEmpty) {
+          templateLookup[orderId] = name;
+        }
+      }
+
+      if (client != null && loadedTasks.isNotEmpty) {
+        final missingOrderIds = loadedTasks
+            .map((t) => t.serviceOrderId)
+            .where((id) => id.isNotEmpty && !templateLookup.containsKey(id))
+            .toSet()
+            .toList();
+        if (missingOrderIds.isNotEmpty) {
+          try {
+            final orderRows = await client
+                .from('service_orders')
+                .select('id, service_templates(name)')
+                .inFilter('id', missingOrderIds);
+            for (final o in (orderRows as List)) {
+              final map = o as Map<String, dynamic>;
+              final oid = map['id'] as String?;
+              final tpl = map['service_templates'];
+              final tName = tpl is Map ? (tpl['name'] as String?)?.trim() : null;
+              if (oid != null && tName != null && tName.isNotEmpty) {
+                templateLookup[oid] = tName;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _inspections = rawInspections;
         _tasks = loadedTasks;
+        _templateNamesByOrderId = templateLookup;
         _isLoading = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Failed to load work queue: $e';
-        _isLoading = false;
-      });
+      if (!silent) {
+        setState(() {
+          _errorMessage = 'Failed to load work queue: $e';
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -158,11 +232,20 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (previous, next) {
+        if (next > 0 && next != previous) {
+          _loadWorkQueue(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor =
         isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
     final mutedColor =
-        isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+        isDark ? AppColors.textSecondaryDark : const Color(0xFF535961);
     final auth = ref.watch(authNotifierProvider);
     final mechanicName =
         auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
@@ -548,6 +631,15 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
     final vehicle = so?['vehicles'] as Map<String, dynamic>?;
     final customer = so?['customers'] as Map<String, dynamic>?;
     final inspNote = (row['summary'] as String? ?? '').trim();
+    final templateName = _extractInspectionTemplateName(row);
+    final schemaList = row['checklist_schema'] is List
+        ? (row['checklist_schema'] as List)
+        : null;
+    final templatePillLabel = templateName != null && templateName.isNotEmpty
+        ? (schemaList != null && schemaList.isNotEmpty
+            ? '$templateName (${schemaList.length} checks)'
+            : templateName)
+        : null;
 
     final titleText = so == null
         ? (isCompleted
@@ -625,6 +717,14 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
               subtitleParts.join(' • '),
               style: AppTypography.bodySmall(color: mutedColor),
             ),
+            if (templatePillLabel != null) ...[
+              const SizedBox(height: 8),
+              _buildTemplatePill(
+                key: Key('badge_inspection_template_$inspId'),
+                label: templatePillLabel,
+                isDark: isDark,
+              ),
+            ],
             const SizedBox(height: 12),
             ElevatedButton.icon(
               key: Key('btn_inspect_$inspId'),
@@ -843,6 +943,15 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
                 style: AppTypography.bodySmall(color: textColor),
               ),
             ],
+            if (_templateNamesByOrderId[task.serviceOrderId] != null &&
+                _templateNamesByOrderId[task.serviceOrderId]!.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _buildTemplatePill(
+                key: Key('badge_task_template_${task.id}'),
+                label: _templateNamesByOrderId[task.serviceOrderId]!,
+                isDark: isDark,
+              ),
+            ],
             const SizedBox(height: 12),
             ElevatedButton.icon(
               key: Key('btn_open_task_${task.id}'),
@@ -876,6 +985,39 @@ class _MechanicHomeScreenState extends ConsumerState<MechanicHomeScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildTemplatePill({
+    Key? key,
+    required String label,
+    required bool isDark,
+  }) {
+    final color = isDark ? AppColors.infoDark : AppColors.info;
+    return Container(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppSpacing.roundedSmall,
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.layers_outlined, size: 14, color: color),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              style: AppTypography.labelSmall(
+                color: color,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

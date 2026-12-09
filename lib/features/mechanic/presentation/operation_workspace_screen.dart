@@ -12,6 +12,7 @@ import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/inventory/data/models/part_request_model.dart';
 import 'package:pitmate/features/inventory/data/models/service_task_part_consumption_model.dart';
 import 'package:pitmate/features/inventory/data/repositories/part_operations_repository.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_operations/data/models/service_order_task_model.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
@@ -29,6 +30,7 @@ class OperationWorkspaceScreen extends ConsumerStatefulWidget {
     this.partOperationsRepository,
     this.mechanicIdOverride,
     this.initialAssistanceRequests,
+    this.initialTemplateName,
   });
 
   final String taskId;
@@ -36,6 +38,7 @@ class OperationWorkspaceScreen extends ConsumerStatefulWidget {
   final PartOperationsRepository? partOperationsRepository;
   final String? mechanicIdOverride;
   final List<TaskAssistanceRequestModel>? initialAssistanceRequests;
+  final String? initialTemplateName;
 
   @override
   ConsumerState<OperationWorkspaceScreen> createState() =>
@@ -51,6 +54,7 @@ class _OperationWorkspaceScreenState
 
   List<ServiceOrderTaskModel> _allTasks = [];
   ServiceOrderTaskModel? _task;
+  String? _templateName;
   List<PartRequestModel> _partRequests = [];
   List<ServiceTaskPartConsumptionModel> _consumptions = [];
   List<AdditionalFindingModel> _additionalFindings = [];
@@ -61,6 +65,7 @@ class _OperationWorkspaceScreenState
   @override
   void initState() {
     super.initState();
+    _templateName = widget.initialTemplateName;
     _loadTask();
   }
 
@@ -90,17 +95,19 @@ class _OperationWorkspaceScreenState
     return _tryGetClient()?.auth.currentUser?.id ?? '';
   }
 
-  Future<void> _loadTask({String? overrideTaskId}) async {
+  Future<void> _loadTask({String? overrideTaskId, bool silent = false}) async {
     final client = _tryGetClient();
     if (client == null && widget.operationsRepository == null) {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted && !silent) setState(() => _isLoading = false);
       return;
     }
 
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
     try {
       final mechanicId = _currentMechanicId;
@@ -113,6 +120,7 @@ class _OperationWorkspaceScreenState
           setState(() {
             _allTasks = [];
             _task = null;
+            _templateName = widget.initialTemplateName;
             _partRequests = [];
             _consumptions = [];
             _additionalFindings = [];
@@ -139,6 +147,7 @@ class _OperationWorkspaceScreenState
       List<AdditionalFindingModel> findings = [];
       List<TaskAssistanceRequestModel> assistance =
           List.from(widget.initialAssistanceRequests ?? const []);
+      String? resolvedTemplateName = widget.initialTemplateName;
       if (client != null || widget.partOperationsRepository != null) {
         try {
           final allReqs = await _partOpsRepo.fetchRequests(
@@ -146,6 +155,24 @@ class _OperationWorkspaceScreenState
           );
           reqs = allReqs.where((r) => r.taskId == match.id).toList();
           cons = await _partOpsRepo.fetchTaskConsumptions(match.id);
+        } catch (_) {}
+      }
+      if (resolvedTemplateName == null &&
+          client != null &&
+          match.serviceOrderId.isNotEmpty) {
+        try {
+          final soRow = await client
+              .from('service_orders')
+              .select('service_templates(name)')
+              .eq('id', match.serviceOrderId)
+              .maybeSingle();
+          final tpl = soRow?['service_templates'];
+          if (tpl is Map) {
+            final name = (tpl['name'] as String?)?.trim();
+            if (name != null && name.isNotEmpty) {
+              resolvedTemplateName = name;
+            }
+          }
         } catch (_) {}
       }
       try {
@@ -164,6 +191,7 @@ class _OperationWorkspaceScreenState
         setState(() {
           _allTasks = tasks;
           _task = match;
+          _templateName = resolvedTemplateName;
           _partRequests = reqs;
           _consumptions = cons;
           _additionalFindings = findings;
@@ -172,7 +200,7 @@ class _OperationWorkspaceScreenState
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !silent) {
         setState(() {
           _errorMessage = e.toString();
           _isLoading = false;
@@ -556,6 +584,15 @@ class _OperationWorkspaceScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (previous, next) {
+        if (next > 0 && next != previous) {
+          _loadTask(overrideTaskId: _task?.id, silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark
         ? AppColors.textPrimaryDark
@@ -592,11 +629,12 @@ class _OperationWorkspaceScreenState
           onPressed: _loadTask,
           tooltip: 'Refresh Operations',
         ),
-        IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.go(RoutePaths.mechanic),
-          tooltip: 'Back to My Work',
-        ),
+        if (MediaQuery.sizeOf(context).width >= 600)
+          IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => context.go(RoutePaths.mechanic),
+            tooltip: 'Back to My Work',
+          ),
       ],
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
@@ -966,11 +1004,13 @@ class _OperationWorkspaceScreenState
                                     color: AppColors.info,
                                   ),
                                   const SizedBox(width: 4),
-                                  Text(
-                                    'Helper: ${req.helperName}',
-                                    style: AppTypography.bodySmall(
-                                      color: textColor,
-                                      fontWeight: FontWeight.w600,
+                                  Flexible(
+                                    child: Text(
+                                      'Helper: ${req.helperName}',
+                                      style: AppTypography.bodySmall(
+                                        color: textColor,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1027,6 +1067,42 @@ class _OperationWorkspaceScreenState
             task.title,
             style: AppTypography.headlineMedium(color: textColor),
           ),
+          if (_templateName != null && _templateName!.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              key: const Key('badge_operation_template'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: (isDark ? AppColors.infoDark : AppColors.info)
+                    .withValues(alpha: 0.12),
+                borderRadius: AppSpacing.roundedSmall,
+                border: Border.all(
+                  color: (isDark ? AppColors.infoDark : AppColors.info)
+                      .withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.layers_outlined,
+                    size: 14,
+                    color: isDark ? AppColors.infoDark : AppColors.info,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      _templateName!.trim(),
+                      style: AppTypography.labelSmall(
+                        color: isDark ? AppColors.infoDark : AppColors.info,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 4),
           if (task.description != null && task.description!.trim().isNotEmpty)
             Text(
@@ -1052,11 +1128,13 @@ class _OperationWorkspaceScreenState
                       color: AppColors.info,
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      task.orderNumber!,
-                      style: AppTypography.telemetrySmall(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
+                    Flexible(
+                      child: Text(
+                        task.orderNumber!,
+                        style: AppTypography.telemetrySmall(
+                          color: textColor,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
@@ -1070,11 +1148,13 @@ class _OperationWorkspaceScreenState
                     color: AppColors.accentRed,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    'Est: ${task.estimatedDurationMinutes} MIN',
-                    style: AppTypography.telemetrySmall(
-                      color: textColor,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      'Est: ${task.estimatedDurationMinutes} MIN',
+                      style: AppTypography.telemetrySmall(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -1088,12 +1168,14 @@ class _OperationWorkspaceScreenState
                     color: AppColors.textMutedDark,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    [
-                      task.vehiclePlate ?? 'No Plate',
-                      if (task.vehicleModel != null) task.vehicleModel!,
-                    ].join(' '),
-                    style: AppTypography.telemetrySmall(color: textColor),
+                  Flexible(
+                    child: Text(
+                      [
+                        task.vehiclePlate ?? 'No Plate',
+                        if (task.vehicleModel != null) task.vehicleModel!,
+                      ].join(' '),
+                      style: AppTypography.telemetrySmall(color: textColor),
+                    ),
                   ),
                 ],
               ),

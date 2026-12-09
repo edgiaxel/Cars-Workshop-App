@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
@@ -34,12 +35,14 @@ class CustomerInvoicesScreen extends ConsumerStatefulWidget {
     this.repository,
     this.customerId,
     this.initialWorkshopSettings,
+    this.initialTemplateNamesByOrderId,
   });
 
   final List<InvoiceModel>? initialInvoices;
   final IInvoiceRepository? repository;
   final String? customerId;
   final WorkshopSettingsModel? initialWorkshopSettings;
+  final Map<String, String>? initialTemplateNamesByOrderId;
 
   @override
   ConsumerState<CustomerInvoicesScreen> createState() =>
@@ -54,6 +57,7 @@ class _CustomerInvoicesScreenState extends ConsumerState<CustomerInvoicesScreen>
   String? _successMessage;
 
   List<InvoiceModel> _invoices = [];
+  Map<String, String> _templateNamesByOrderId = {};
   WorkshopSettingsModel _workshopSettings = const WorkshopSettingsModel();
   String? _customerRecordId;
   String? _customerName;
@@ -68,6 +72,9 @@ class _CustomerInvoicesScreenState extends ConsumerState<CustomerInvoicesScreen>
     _tabController.addListener(() {
       if (mounted) setState(() {});
     });
+    _templateNamesByOrderId = Map<String, String>.from(
+      widget.initialTemplateNamesByOrderId ?? const {},
+    );
 
     if (widget.initialWorkshopSettings != null) {
       _workshopSettings = widget.initialWorkshopSettings!;
@@ -102,17 +109,26 @@ class _CustomerInvoicesScreenState extends ConsumerState<CustomerInvoicesScreen>
     );
   }
 
-  Future<void> _loadCustomerInvoices() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
+  Future<void> _loadCustomerInvoices({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
+
+    sb.SupabaseClient? client;
+    try {
+      client = sb.Supabase.instance.client;
+    } catch (_) {
+      client = null;
+    }
 
     try {
-      if (_customerRecordId == null) {
-        final user = sb.Supabase.instance.client.auth.currentUser;
+      if (_customerRecordId == null && client != null) {
+        final user = client.auth.currentUser;
         if (user != null) {
-          final custData = await sb.Supabase.instance.client
+          final custData = await client
               .from('customers')
               .select('id, full_name')
               .eq('profile_id', user.id)
@@ -132,14 +148,46 @@ class _CustomerInvoicesScreenState extends ConsumerState<CustomerInvoicesScreen>
     final result = await _repo.fetchInvoices(customerId: _customerRecordId);
     if (!mounted) return;
 
+    final loaded = result.dataOrNull;
+    final templateLookup = Map<String, String>.from(
+      widget.initialTemplateNamesByOrderId ?? const {},
+    );
+    if (loaded != null && client != null && loaded.isNotEmpty) {
+      final orderIds = loaded
+          .map((inv) => inv.serviceOrderId)
+          .where((id) => id.isNotEmpty && !templateLookup.containsKey(id))
+          .toSet()
+          .toList();
+      if (orderIds.isNotEmpty) {
+        try {
+          final orderRows = await client
+              .from('service_orders')
+              .select('id, service_templates(name)')
+              .inFilter('id', orderIds);
+          for (final row in (orderRows as List)) {
+            final map = row as Map<String, dynamic>;
+            final oid = map['id'] as String?;
+            final tpl = map['service_templates'];
+            final tName = tpl is Map ? (tpl['name'] as String?)?.trim() : null;
+            if (oid != null && tName != null && tName.isNotEmpty) {
+              templateLookup[oid] = tName;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!mounted) return;
     result.when(
       success: (data) {
         setState(() {
           _invoices = data;
+          _templateNamesByOrderId = templateLookup;
           _isLoading = false;
         });
       },
       failure: (exception) {
+        if (silent) return;
         setState(() {
           if (widget.initialInvoices != null) {
             _invoices = List.from(widget.initialInvoices!);
@@ -171,6 +219,16 @@ class _CustomerInvoicesScreenState extends ConsumerState<CustomerInvoicesScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (previous, next) {
+        if (next > 0 && next != previous) {
+          _loadWorkshopSettings();
+          _loadCustomerInvoices(silent: true);
+        }
+      },
+    );
+
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final auth = ref.watch(authNotifierProvider);
     final userName = auth is AuthAuthenticated
@@ -537,6 +595,53 @@ class _CustomerInvoicesScreenState extends ConsumerState<CustomerInvoicesScreen>
                           : AppColors.graphitePrimary,
                     ),
                   ),
+                  if (_templateNamesByOrderId[invoice.serviceOrderId] != null &&
+                      _templateNamesByOrderId[invoice.serviceOrderId]!
+                          .trim()
+                          .isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      key: Key(
+                        'badge_invoice_template_${invoice.invoiceNumber}',
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: (isDark ? AppColors.infoDark : AppColors.info)
+                            .withValues(alpha: 0.12),
+                        borderRadius: AppSpacing.roundedSmall,
+                        border: Border.all(
+                          color: (isDark ? AppColors.infoDark : AppColors.info)
+                              .withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.layers_outlined,
+                            size: 14,
+                            color: isDark ? AppColors.infoDark : AppColors.info,
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              _templateNamesByOrderId[invoice.serviceOrderId]!
+                                  .trim(),
+                              style: AppTypography.labelSmall(
+                                color: isDark
+                                    ? AppColors.infoDark
+                                    : AppColors.info,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
               ),
               Column(

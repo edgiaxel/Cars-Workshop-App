@@ -10,9 +10,12 @@ import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/bookings/data/models/booking_model.dart';
 import 'package:pitmate/features/bookings/data/repositories/booking_repository.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
+import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
+import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
+import 'package:pitmate/shared/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class VehicleOption {
@@ -53,6 +56,7 @@ class BookServiceScreen extends ConsumerStatefulWidget {
     super.key,
     this.initialVehicleId,
     this.bookingRepository,
+    this.templateRepository,
     this.initialVehicles,
     this.initialCustomerId,
     this.initialActiveOrdersByVehicle,
@@ -60,6 +64,7 @@ class BookServiceScreen extends ConsumerStatefulWidget {
 
   final String? initialVehicleId;
   final BookingRepository? bookingRepository;
+  final IServiceTemplateRepository? templateRepository;
   final List<VehicleOption>? initialVehicles;
   final String? initialCustomerId;
   final Map<String, ActiveVehicleOrderInfo>? initialActiveOrdersByVehicle;
@@ -71,19 +76,26 @@ class BookServiceScreen extends ConsumerStatefulWidget {
 class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
   final _formKey = GlobalKey<FormState>();
   late final BookingRepository _repo;
+  late final IServiceTemplateRepository _templateRepo;
 
   bool _isLoadingVehicles = false;
+  bool _isLoadingTemplates = true;
   bool _isSubmitting = false;
   String? _errorMessage;
+  String? _templatesError;
 
   String? _customerId;
   List<VehicleOption> _vehicles = [];
   Map<String, ActiveVehicleOrderInfo> _activeOrdersByVehicle = {};
   String? _selectedVehicleId;
 
+  List<ServiceTemplateModel> _allTemplates = [];
+  int _selectedServiceTab = 0; // 0: Quick Templates, 1: Service Packages, 2: Custom Problem
+  ServiceTemplateModel? _selectedTemplate;
+
   DateTime _selectedDate = DateTime.now().add(const Duration(days: 1));
   String _selectedTimeSlot = '08:00 - 10:00';
-  String _selectedServiceType = 'Periodic Service';
+  final _customTitleController = TextEditingController();
   final _complaintsController = TextEditingController();
 
   static const List<String> _timeSlots = [
@@ -93,17 +105,18 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     '15:00 - 17:00',
   ];
 
-  static const List<String> _serviceTypes = [
-    'Periodic Service',
-    'Brake Service',
-    'Engine Diagnostics',
-    'General Repair',
-  ];
+  List<ServiceTemplateModel> get _quickTemplates =>
+      _allTemplates.where((t) => !t.isPackage).toList();
+
+  List<ServiceTemplateModel> get _servicePackages =>
+      _allTemplates.where((t) => t.isPackage).toList();
 
   @override
   void initState() {
     super.initState();
     _repo = widget.bookingRepository ?? BookingRepository();
+    _templateRepo =
+        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
     if (widget.initialVehicles != null) {
       _vehicles = List.from(widget.initialVehicles!);
       _customerId = widget.initialCustomerId;
@@ -119,12 +132,53 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     } else {
       _loadVehicles();
     }
+    _loadTemplates();
   }
 
   @override
   void dispose() {
+    _customTitleController.dispose();
     _complaintsController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadTemplates() async {
+    setState(() {
+      _isLoadingTemplates = true;
+      _templatesError = null;
+    });
+
+    final result = await _templateRepo.fetchTemplates(activeOnly: true);
+    if (!mounted) return;
+    result.when(
+      success: (templates) {
+        final quick = templates.where((t) => !t.isPackage).toList();
+        final packages = templates.where((t) => t.isPackage).toList();
+        setState(() {
+          _allTemplates = templates;
+          _isLoadingTemplates = false;
+          if (quick.isNotEmpty) {
+            _selectedServiceTab = 0;
+            _selectedTemplate = quick.first;
+          } else if (packages.isNotEmpty) {
+            _selectedServiceTab = 1;
+            _selectedTemplate = packages.first;
+          } else {
+            _selectedServiceTab = 2;
+            _selectedTemplate = null;
+          }
+        });
+      },
+      failure: (err) {
+        setState(() {
+          _allTemplates = [];
+          _templatesError = err.message;
+          _isLoadingTemplates = false;
+          _selectedServiceTab = 2;
+          _selectedTemplate = null;
+        });
+      },
+    );
   }
 
   SupabaseClient? _tryGetClient() {
@@ -282,6 +336,16 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
       return;
     }
 
+    final ServiceTemplateModel? selectedTemplate =
+        _selectedServiceTab == 2 ? null : _selectedTemplate;
+    if (_selectedServiceTab != 2 && selectedTemplate == null) {
+      setState(() {
+        _errorMessage =
+            'Please choose a service template/package or switch to Custom Problem.';
+      });
+      return;
+    }
+
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
@@ -289,13 +353,17 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
 
     final formattedDate =
         '${_selectedDate.year.toString().padLeft(4, '0')}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
+    final customTitle = _customTitleController.text.trim();
+    final resolvedServiceType = selectedTemplate?.name ??
+        (customTitle.isNotEmpty ? customTitle : 'Custom Problem');
 
-    final payload = {
+    final payload = <String, dynamic>{
       'customer_id': _customerId!,
       'vehicle_id': _selectedVehicleId,
       'booking_date': formattedDate,
       'time_slot': _selectedTimeSlot,
-      'service_type': _selectedServiceType,
+      'service_template_id': selectedTemplate?.id,
+      'service_type': resolvedServiceType,
       'customer_notes': _complaintsController.text.trim(),
       'status': BookingStatus.pending.toDbString(),
     };
@@ -303,7 +371,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     try {
       await _repo.createBooking(payload);
       if (mounted) {
-        _showSuccessDialog(formattedDate);
+        _showSuccessDialog(formattedDate, resolvedServiceType);
       }
     } catch (e) {
       if (mounted) {
@@ -312,7 +380,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Booking failed: $msg'),
-            backgroundColor: AppColors.danger,
+            backgroundColor: AppColors.racingRed,
           ),
         );
       }
@@ -321,7 +389,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     }
   }
 
-  void _showSuccessDialog(String formattedDate) {
+  void _showSuccessDialog(String formattedDate, String serviceTitle) {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -339,7 +407,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Your appointment request for $_selectedServiceType has been received.',
+                'Your appointment request for $serviceTitle has been received.',
                 style: AppTypography.bodyMedium(),
               ),
               const SizedBox(height: 12),
@@ -574,16 +642,19 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
                           runSpacing: 10,
                           children: _timeSlots.map((slot) {
                             final isSelected = _selectedTimeSlot == slot;
+                            final selectedAccent =
+                                isDark ? AppColors.accentRed : AppColors.racingRed;
                             return ChoiceChip(
                               key: Key('slot-chip-$slot'),
+                              materialTapTargetSize: MaterialTapTargetSize.padded,
                               label: Text(slot),
                               selected: isSelected,
                               onSelected: (selected) {
                                 if (selected) setState(() => _selectedTimeSlot = slot);
                               },
-                              selectedColor: AppColors.accentRed.withValues(alpha: 0.18),
+                              selectedColor: selectedAccent.withValues(alpha: 0.14),
                               labelStyle: AppTypography.labelMedium(
-                                color: isSelected ? AppColors.accentRed : textColor,
+                                color: isSelected ? selectedAccent : textColor,
                                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                               ),
                             );
@@ -594,37 +665,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
                   ),
                   const SizedBox(height: 16),
 
-                  PitCard(
-                    accentBorderLeft: AppColors.warning,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '3. SERVICE TYPE',
-                          style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
-                        ),
-                        const SizedBox(height: 12),
-                        DropdownButtonFormField<String>(
-                          key: const Key('book-service-type-dropdown'),
-                          isExpanded: true,
-                          initialValue: _selectedServiceType,
-                          decoration: const InputDecoration(
-                            labelText: 'Service Category',
-                            prefixIcon: Icon(Icons.build_circle_outlined),
-                          ),
-                          items: _serviceTypes.map((type) {
-                            return DropdownMenuItem<String>(
-                              value: type,
-                              child: Text(type),
-                            );
-                          }).toList(),
-                          onChanged: (val) {
-                            if (val != null) setState(() => _selectedServiceType = val);
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
+                  _buildServiceSelectionCard(isDark, textColor),
                   const SizedBox(height: 16),
 
                   PitCard(
@@ -661,6 +702,14 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
                     height: 52,
                     child: ElevatedButton.icon(
                       key: const Key('submit-booking-button'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.racingRed,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(double.infinity, 48),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: AppSpacing.roundedSmall,
+                        ),
+                      ),
                       onPressed: (_isSubmitting || _vehicles.isEmpty || isVehicleBlocked)
                           ? null
                           : _submitBooking,
@@ -686,13 +735,400 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
     );
   }
 
+  Widget _buildServiceSelectionCard(bool isDark, Color textColor) {
+    final mutedText =
+        isDark ? AppColors.textSecondaryDark : const Color(0xFF535961);
+    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final warningText =
+        isDark ? AppColors.warningDark : const Color(0xFF9A6210);
+    final selectedAccent = isDark ? AppColors.accentRed : AppColors.racingRed;
+
+    final tabs = [
+      (0, 'Quick Templates', const Key('tab_booking_quick_templates')),
+      (1, 'Service Packages', const Key('tab_booking_service_packages')),
+      (2, 'Custom Problem', const Key('tab_booking_custom_problem')),
+    ];
+
+    final List<ServiceTemplateModel> activeList = _selectedServiceTab == 0
+        ? _quickTemplates
+        : (_selectedServiceTab == 1 ? _servicePackages : const []);
+
+    return PitCard(
+      accentBorderLeft: AppColors.warning,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '3. SERVICE TYPE',
+            style: AppTypography.labelLarge(
+              color: textColor,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Choose a focused service template, bundled package, or describe a custom problem.',
+            style: AppTypography.bodySmall(color: mutedText),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: tabs.map((tab) {
+              final index = tab.$1;
+              final label = tab.$2;
+              final key = tab.$3;
+              final isActive = _selectedServiceTab == index;
+              return InkWell(
+                key: key,
+                borderRadius: AppSpacing.roundedSmall,
+                onTap: () {
+                  setState(() {
+                    _selectedServiceTab = index;
+                    if (index == 0) {
+                      if (_quickTemplates.isNotEmpty &&
+                          (_selectedTemplate == null ||
+                              _selectedTemplate!.isPackage)) {
+                        _selectedTemplate = _quickTemplates.first;
+                      } else if (_quickTemplates.isEmpty) {
+                        _selectedTemplate = null;
+                      }
+                    } else if (index == 1) {
+                      if (_servicePackages.isNotEmpty &&
+                          (_selectedTemplate == null ||
+                              !_selectedTemplate!.isPackage)) {
+                        _selectedTemplate = _servicePackages.first;
+                      } else if (_servicePackages.isEmpty) {
+                        _selectedTemplate = null;
+                      }
+                    } else {
+                      _selectedTemplate = null;
+                    }
+                  });
+                },
+                child: Container(
+                  constraints: const BoxConstraints(
+                    minWidth: 44,
+                    minHeight: 44,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isActive
+                        ? AppColors.racingRed
+                        : (isDark
+                              ? AppColors.surfaceElevatedDark
+                              : AppColors.surfaceElevatedLight),
+                    borderRadius: AppSpacing.roundedSmall,
+                    border: Border.all(
+                      color: isActive ? AppColors.racingRed : borderColor,
+                    ),
+                  ),
+                  child: Text(
+                    label,
+                    style: AppTypography.labelMedium(
+                      color: isActive ? Colors.white : textColor,
+                      fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          if (_isLoadingTemplates)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Center(
+                child: CircularProgressIndicator(color: AppColors.racingRed),
+              ),
+            )
+          else if (_selectedServiceTab == 2) ...[
+            if (_templatesError != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.warning.withValues(alpha: 0.12),
+                  borderRadius: AppSpacing.roundedSmall,
+                  border: Border.all(
+                    color: AppColors.warning.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    Text(
+                      'Catalog offline. You can submit a custom problem request below.',
+                      style: AppTypography.bodySmall(
+                        color: warningText,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('btn_retry_load_templates'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 44),
+                      ),
+                      onPressed: _loadTemplates,
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            TextFormField(
+              key: const Key('input_custom_service_title'),
+              controller: _customTitleController,
+              decoration: const InputDecoration(
+                labelText: 'Custom Service Title',
+                hintText: 'e.g. Suspension rattle over bumps or electrical check',
+                prefixIcon: Icon(Icons.build_circle_outlined),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Our advisor will review your vehicle notes and scope the inspection upon arrival.',
+              style: AppTypography.bodySmall(color: mutedText),
+            ),
+          ] else if (_templatesError != null) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.danger.withValues(alpha: 0.1),
+                borderRadius: AppSpacing.roundedSmall,
+                border: Border.all(
+                  color: AppColors.danger.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Unable to load workshop templates right now.',
+                    style: AppTypography.bodySmall(
+                      color: isDark ? AppColors.dangerDark : AppColors.racingRed,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('btn_retry_load_templates'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                        ),
+                        onPressed: _loadTemplates,
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: const Text('Retry'),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                        ),
+                        onPressed: () => setState(() {
+                          _selectedServiceTab = 2;
+                          _selectedTemplate = null;
+                        }),
+                        child: const Text('Use Custom Problem'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ] else if (activeList.isEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? AppColors.surfaceElevatedDark
+                    : AppColors.surfaceElevatedLight,
+                borderRadius: AppSpacing.roundedSmall,
+                border: Border.all(color: borderColor),
+              ),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  Text(
+                    _selectedServiceTab == 0
+                        ? 'No quick templates are active right now.'
+                        : 'No bundled packages are active right now.',
+                    style: AppTypography.bodySmall(color: mutedText),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(44, 44),
+                    ),
+                    onPressed: () => setState(() {
+                      _selectedServiceTab = 2;
+                      _selectedTemplate = null;
+                    }),
+                    child: const Text('Describe Custom Problem'),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            ...activeList.map((tpl) {
+              final isSelected = _selectedTemplate?.id == tpl.id;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: InkWell(
+                  key: Key('service-template-card-${tpl.id}'),
+                  borderRadius: AppSpacing.roundedMedium,
+                  onTap: () => setState(() => _selectedTemplate = tpl),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? selectedAccent.withValues(alpha: 0.08)
+                          : (isDark
+                                ? AppColors.surfaceElevatedDark
+                                : AppColors.surfaceLight),
+                      borderRadius: AppSpacing.roundedMedium,
+                      border: Border.all(
+                        color: isSelected ? selectedAccent : borderColor,
+                        width: isSelected ? 2.0 : 1.0,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    tpl.name,
+                                    style: AppTypography.labelLarge(
+                                      color: textColor,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  StatusBadge(
+                                    label: tpl.templateKind.label,
+                                    type: tpl.isPackage
+                                        ? StatusBadgeType.warning
+                                        : StatusBadgeType.info,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(
+                              isSelected
+                                  ? Icons.check_circle
+                                  : Icons.radio_button_unchecked,
+                              color: isSelected ? selectedAccent : mutedText,
+                              size: 22,
+                            ),
+                          ],
+                        ),
+                        if (tpl.description != null &&
+                            tpl.description!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            tpl.description!.trim(),
+                            style: AppTypography.bodySmall(color: mutedText),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            _buildMetaChip(
+                              icon: Icons.schedule,
+                              label: '${tpl.estimatedDurationMinutes} min',
+                              textColor: mutedText,
+                              borderColor: borderColor,
+                            ),
+                            _buildMetaChip(
+                              icon: Icons.fact_check_outlined,
+                              label:
+                                  '${tpl.checkCount} ${tpl.checkCount == 1 ? "check" : "checks"}',
+                              textColor: mutedText,
+                              borderColor: borderColor,
+                            ),
+                            Text(
+                              tpl.formattedBundleEstimate,
+                              style: AppTypography.telemetryMedium(
+                                color: selectedAccent,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMetaChip({
+    required IconData icon,
+    required String label,
+    required Color textColor,
+    required Color borderColor,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        borderRadius: AppSpacing.roundedSmall,
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: textColor),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: AppTypography.telemetrySmall(
+              color: textColor,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildActiveOrderBlockBanner(
     BuildContext context,
     bool isDark,
     Color textColor,
     ActiveVehicleOrderInfo activeOrder,
   ) {
-    final warningColor = isDark ? AppColors.warningDark : AppColors.warning;
+    final warningColor =
+        isDark ? AppColors.warningDark : const Color(0xFF9A6210);
     final formattedStatus = activeOrder.status.replaceAll('_', ' ').toUpperCase();
     return PitCard(
       key: const Key('banner_active_order_block'),
@@ -732,7 +1168,7 @@ class _BookServiceScreenState extends ConsumerState<BookServiceScreen> {
           ElevatedButton.icon(
             key: const Key('btn_track_active_service'),
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.accentRed,
+              backgroundColor: AppColors.racingRed,
               foregroundColor: Colors.white,
               minimumSize: const Size(0, 44),
             ),

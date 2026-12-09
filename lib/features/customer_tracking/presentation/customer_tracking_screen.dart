@@ -10,6 +10,7 @@ import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart'
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/customer_tracking/data/customer_tracking_repository.dart';
 import 'package:pitmate/features/customer_tracking/models/customer_tracking_model.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
@@ -43,14 +44,21 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
     _loadTrackingData();
   }
 
-  Future<void> _loadTrackingData({String? overrideOrderId}) async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-      if (overrideOrderId != null) {
-        _selectedOrderId = overrideOrderId;
-      }
-    });
+  Future<void> _loadTrackingData({
+    String? overrideOrderId,
+    bool silent = false,
+  }) async {
+    if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+        if (overrideOrderId != null) {
+          _selectedOrderId = overrideOrderId;
+        }
+      });
+    } else if (overrideOrderId != null) {
+      _selectedOrderId = overrideOrderId;
+    }
 
     try {
       final repo = ref.read(customerTrackingRepositoryProvider);
@@ -87,7 +95,7 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && !silent) {
         setState(() {
           _errorMessage = e.toString();
           _isLoading = false;
@@ -107,6 +115,15 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      notificationsNotifierProvider.select((s) => s.realtimeEventVersion),
+      (previous, next) {
+        if (next > 0 && next != previous) {
+          _loadTrackingData(overrideOrderId: _selectedOrderId, silent: true);
+        }
+      },
+    );
+
     final auth = ref.watch(authNotifierProvider);
     final userName = auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -386,6 +403,15 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                       '${order.vehicleLabel} • Date: $dateStr',
                       style: AppTypography.bodySmall(color: subtextColor),
                     ),
+                    if (order.serviceTemplateName != null &&
+                        order.serviceTemplateName!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _buildTemplateBadge(
+                        key: Key('badge_history_template_${order.id}'),
+                        label: order.serviceTemplateName!.trim(),
+                        isDark: isDark,
+                      ),
+                    ],
                     if (order.hasInvoice) ...[
                       const SizedBox(height: 4),
                       Text(
@@ -560,6 +586,15 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
                         ),
                       ],
                     ),
+                    if (_summary.serviceTemplateName != null &&
+                        _summary.serviceTemplateName!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      _buildTemplateBadge(
+                        key: const Key('badge_tracking_service_template'),
+                        label: _summary.serviceTemplateName!.trim(),
+                        isDark: isDark,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -720,6 +755,39 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
     );
   }
 
+  Widget _buildTemplateBadge({
+    Key? key,
+    required String label,
+    required bool isDark,
+  }) {
+    final color = isDark ? AppColors.infoDark : AppColors.info;
+    return Container(
+      key: key,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppSpacing.roundedSmall,
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.layers_outlined, size: 14, color: color),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              style: AppTypography.labelSmall(
+                color: color,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInvoiceActionCard(
     BuildContext context,
     bool isDark,
@@ -732,49 +800,73 @@ class _CustomerTrackingScreenState extends ConsumerState<CustomerTrackingScreen>
 
     return PitCard(
       padding: const EdgeInsets.all(16),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: (isPaid ? AppColors.success : AppColors.warning).withValues(alpha: 0.12),
-              borderRadius: AppSpacing.roundedSmall,
-            ),
-            child: Icon(
-              isPaid ? Icons.check_circle_outline : Icons.receipt_long,
-              color: isPaid ? AppColors.success : AppColors.warning,
-              size: 26,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  isPaid ? 'Invoice Settled' : 'Invoice Ready for Payment',
-                  style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isNarrow = constraints.maxWidth < 400;
+          final infoRow = Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: (isPaid ? AppColors.success : AppColors.warning).withValues(alpha: 0.12),
+                  borderRadius: AppSpacing.roundedSmall,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  isPaid
-                      ? 'Total paid: ${CurrencyFormatter.formatIdr(total)}'
-                      : 'Outstanding balance: ${CurrencyFormatter.formatIdr(balance)}',
-                  style: AppTypography.bodySmall(color: subtextColor),
+                child: Icon(
+                  isPaid ? Icons.check_circle_outline : Icons.receipt_long,
+                  color: isPaid ? AppColors.success : AppColors.warning,
+                  size: 26,
                 ),
-              ],
-            ),
-          ),
-          ElevatedButton(
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isPaid ? 'Invoice Settled' : 'Invoice Ready for Payment',
+                      style: AppTypography.labelLarge(color: textColor, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      isPaid
+                          ? 'Total paid: ${CurrencyFormatter.formatIdr(total)}'
+                          : 'Outstanding balance: ${CurrencyFormatter.formatIdr(balance)}',
+                      style: AppTypography.bodySmall(color: subtextColor),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+          final cta = ElevatedButton(
             onPressed: () => context.go(RoutePaths.customerInvoices),
             style: ElevatedButton.styleFrom(
-              backgroundColor: isPaid ? AppColors.graphitePrimary : AppColors.accentRed,
+              backgroundColor: isPaid ? AppColors.graphitePrimary : AppColors.racingRed,
               foregroundColor: Colors.white,
-              minimumSize: const Size(0, 44),
+              minimumSize: const Size(44, 44),
             ),
             child: Text(isPaid ? 'View Receipt' : 'Pay Now'),
-          ),
-        ],
+          );
+
+          if (isNarrow) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoRow,
+                const SizedBox(height: 12),
+                cta,
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: infoRow),
+              const SizedBox(width: 12),
+              cta,
+            ],
+          );
+        },
       ),
     );
   }

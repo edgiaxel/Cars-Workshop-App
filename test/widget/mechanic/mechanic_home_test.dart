@@ -3,7 +3,35 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pitmate/app/theme/app_theme.dart';
 import 'package:pitmate/features/mechanic/presentation/mechanic_home_screen.dart';
+import 'package:pitmate/features/notifications/presentation/providers/notifications_provider.dart';
 import 'package:pitmate/features/service_operations/data/models/service_order_task_model.dart';
+import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
+
+class _FakeNotificationsNotifier extends NotificationsNotifier {
+  @override
+  NotificationsState build() => const NotificationsState();
+
+  void emitRealtimeEvent() {
+    state = state.copyWith(
+      realtimeEventVersion: state.realtimeEventVersion + 1,
+      lastEventType: 'INSERT',
+    );
+  }
+}
+
+class _FakeOpsRepo extends ServiceOperationsRepository {
+  _FakeOpsRepo(this.tasks);
+  final List<ServiceOrderTaskModel> tasks;
+  int fetchCalls = 0;
+
+  @override
+  Future<List<ServiceOrderTaskModel>> fetchTasksForMechanic(
+    String mechanicId,
+  ) async {
+    fetchCalls++;
+    return tasks;
+  }
+}
 
 void main() {
   final sampleInspections = [
@@ -216,6 +244,73 @@ void main() {
 
         expect(find.text('Front Brake Pad Replacement'), findsOneWidget);
         expect(find.text('Oil & Filter Service'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'displays active template pills on inspection and task cards on 320px and silently refreshes on realtimeEventVersion',
+      (tester) async {
+        tester.view.physicalSize = const Size(320, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final fakeNotif = _FakeNotificationsNotifier();
+        final fakeOpsRepo = _FakeOpsRepo(sampleTasks);
+
+        final inspections = [
+          {
+            'id': 'insp-tpl-1',
+            'service_order_id': 'so-1',
+            'mechanic_id': 'mech-1',
+            'status': 'assigned',
+            'template_name': 'Oil Change Service',
+            'checklist_schema': [
+              {'category': 'Oil & Engine', 'item_name': 'Engine Oil'},
+              {'category': 'Oil & Engine', 'item_name': 'Oil Filter'},
+              {'category': 'Oil & Engine', 'item_name': 'Drain Plug'},
+            ],
+            'service_orders': {
+              'order_number': 'SO-202612-0099',
+              'assigned_bay': 'Bay 01',
+              'vehicles': {'license_plate': 'B 1122 PIT', 'make': 'Honda', 'model': 'Jazz'},
+            },
+          },
+        ];
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              notificationsNotifierProvider.overrideWith(() => fakeNotif),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: MechanicHomeScreen(
+                initialInspections: inspections,
+                initialTasks: sampleTasks,
+                operationsRepository: fakeOpsRepo,
+                mechanicIdOverride: 'mech-1',
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const Key('badge_inspection_template_insp-tpl-1')),
+          findsOneWidget,
+        );
+        expect(find.text('Oil Change Service (3 checks)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('badge_task_template_task-1')),
+          findsOneWidget,
+        );
+        expect(find.text('Oil Change Service'), findsOneWidget);
+
+        expect(fakeOpsRepo.fetchCalls, 0);
+        fakeNotif.emitRealtimeEvent();
+        await tester.pumpAndSettle();
+        expect(fakeOpsRepo.fetchCalls, 1);
       },
     );
   });
