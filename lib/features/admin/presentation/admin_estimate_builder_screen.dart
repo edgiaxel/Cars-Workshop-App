@@ -23,17 +23,67 @@ class AdminEstimateBuilderScreen extends ConsumerStatefulWidget {
   const AdminEstimateBuilderScreen({
     super.key,
     this.serviceOrderId,
+    this.estimateId,
     this.initialEstimate,
     this.initialItems,
     this.initialFindings,
     this.initialOrderInfo,
+    this.initialEligibleOrders,
   });
 
   final String? serviceOrderId;
+  final String? estimateId;
   final EstimateModel? initialEstimate;
   final List<EstimateItemModel>? initialItems;
   final List<Map<String, dynamic>>? initialFindings;
   final Map<String, dynamic>? initialOrderInfo;
+  final List<Map<String, dynamic>>? initialEligibleOrders;
+
+  static const Set<String> eligibleNewEstimateOrderStatuses = {
+    'inspection_completed',
+    'estimate_pending',
+    'estimate_rejected',
+  };
+
+  static const Set<String> activePrimaryEstimateStatuses = {
+    'sent',
+    'approved',
+    'partially_approved',
+  };
+
+  /// Excludes orders whose status is past estimate creation or that already
+  /// have an active non-supplementary estimate (`sent`/`approved`/`partially_approved`).
+  static List<Map<String, dynamic>> filterEligibleOrders(
+    List<Map<String, dynamic>> orders, {
+    List<Map<String, dynamic>> estimates = const [],
+  }) {
+    final blockedOrderIds = <String>{};
+    for (final est in estimates) {
+      if (est['is_supplementary'] == true) continue;
+      final estStatus = (est['status'] as String? ?? '').toLowerCase().trim();
+      if (activePrimaryEstimateStatuses.contains(estStatus)) {
+        final orderId = est['service_order_id'] as String?;
+        if (orderId != null && orderId.isNotEmpty) {
+          blockedOrderIds.add(orderId);
+        }
+      }
+    }
+
+    return orders.where((order) {
+      final id = order['id'] as String? ?? '';
+      final status = (order['status'] as String? ?? '').toLowerCase().trim();
+      if (!eligibleNewEstimateOrderStatuses.contains(status)) {
+        return false;
+      }
+      if (order['has_active_primary_estimate'] == true) {
+        return false;
+      }
+      if (blockedOrderIds.contains(id)) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
 
   @override
   ConsumerState<AdminEstimateBuilderScreen> createState() =>
@@ -71,10 +121,30 @@ class _AdminEstimateBuilderScreenState
   late TextEditingController _notesController;
   late TextEditingController _discountController;
 
+  EstimateModel? get _currentEstimate =>
+      (_estimate.id.isNotEmpty || widget.initialEstimate != null)
+          ? _estimate
+          : null;
+
+  bool get _isEditable =>
+      _currentEstimate == null ||
+      _currentEstimate!.status == EstimateStatus.draft;
+
   @override
   void initState() {
     super.initState();
     _initEstimate();
+    if (widget.initialEligibleOrders != null) {
+      _eligibleOrders = AdminEstimateBuilderScreen.filterEligibleOrders(
+        widget.initialEligibleOrders!,
+      );
+      if ((_selectedOrderId == null || _selectedOrderId!.isEmpty) &&
+          _eligibleOrders.isNotEmpty) {
+        _selectedOrderId = _eligibleOrders.first['id'] as String?;
+        _hasActiveOrder =
+            _selectedOrderId != null && _selectedOrderId!.isNotEmpty;
+      }
+    }
     _notesController = TextEditingController(text: _estimate.notes ?? '');
     final discountIdr = EstimateModel.centsToIdr(_estimate.discountCents);
     _discountController = TextEditingController(
@@ -159,6 +229,43 @@ class _AdminEstimateBuilderScreenState
     } catch (_) {}
   }
 
+  Future<List<Map<String, dynamic>>> _loadEligibleOrders(
+    SupabaseClient client,
+  ) async {
+    final ordersResp = await client
+        .from('service_orders')
+        .select(
+          'id, order_number, status, created_at, customers(full_name), vehicles(license_plate, make, model)',
+        )
+        .inFilter(
+          'status',
+          AdminEstimateBuilderScreen.eligibleNewEstimateOrderStatuses.toList(),
+        )
+        .order('created_at', ascending: false);
+    final rawOrders = List<Map<String, dynamic>>.from(ordersResp as List);
+    final orderIds = rawOrders
+        .map((o) => o['id'] as String?)
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toList();
+
+    List<Map<String, dynamic>> estRows = [];
+    if (orderIds.isNotEmpty) {
+      try {
+        final estResp = await client
+            .from('estimates')
+            .select('service_order_id, status, is_supplementary')
+            .inFilter('service_order_id', orderIds);
+        estRows = List<Map<String, dynamic>>.from(estResp as List);
+      } catch (_) {}
+    }
+
+    return AdminEstimateBuilderScreen.filterEligibleOrders(
+      rawOrders,
+      estimates: estRows,
+    );
+  }
+
   Future<void> _loadLiveOrderAndEstimate({String? overrideOrderId}) async {
     final client = _tryGetClient();
     if (client == null) {
@@ -177,24 +284,27 @@ class _AdminEstimateBuilderScreenState
 
     try {
       await _loadWorkshopSettings(client);
+      final repo = ref.read(estimateRepositoryProvider);
 
-      if (widget.serviceOrderId == null) {
-        final ordersResp = await client
-            .from('service_orders')
-            .select(
-              'id, order_number, status, created_at, customers(full_name), vehicles(license_plate, make, model)',
-            )
-            .inFilter('status', [
-              'inspection_completed',
-              'estimate_pending',
-              'estimate_rejected',
-              'estimate_approved',
-            ])
-            .order('created_at', ascending: false);
-        _eligibleOrders = List<Map<String, dynamic>>.from(ordersResp as List);
+      EstimateModel? preloadedEstimateById;
+      if (overrideOrderId == null &&
+          widget.estimateId != null &&
+          widget.estimateId!.isNotEmpty) {
+        final byIdRes = await repo.fetchEstimateById(widget.estimateId!);
+        byIdRes.when(
+          success: (est) => preloadedEstimateById = est,
+          failure: (err) => _errorMessage = err.message,
+        );
+      }
+
+      if (widget.serviceOrderId == null &&
+          widget.estimateId == null &&
+          widget.initialEligibleOrders == null) {
+        _eligibleOrders = await _loadEligibleOrders(client);
       }
 
       final orderId = overrideOrderId ??
+          preloadedEstimateById?.serviceOrderId ??
           widget.serviceOrderId ??
           (_eligibleOrders.isNotEmpty
               ? _eligibleOrders.first['id'] as String?
@@ -214,7 +324,6 @@ class _AdminEstimateBuilderScreenState
       _selectedOrderId = orderId;
       _hasActiveOrder = true;
 
-      final repo = ref.read(estimateRepositoryProvider);
       final orderResult = await repo.fetchServiceOrderSummary(orderId);
       orderResult.when(
         success: (orderData) {
@@ -283,7 +392,26 @@ class _AdminEstimateBuilderScreenState
         },
       );
 
-      if (widget.initialEstimate == null || overrideOrderId != null) {
+      if (preloadedEstimateById != null) {
+        final itemsResult =
+            await repo.fetchEstimateItems(preloadedEstimateById!.id);
+        itemsResult.when(
+          success: (loadedItems) {
+            if (mounted) {
+              _estimate = preloadedEstimateById!;
+              _items = loadedItems;
+              _notesController.text = preloadedEstimateById!.notes ?? '';
+              final dIdr = EstimateModel.centsToIdr(
+                preloadedEstimateById!.discountCents,
+              );
+              _discountController.text = dIdr > 0 ? dIdr.toString() : '0';
+            }
+          },
+          failure: (err) {
+            _errorMessage = err.message;
+          },
+        );
+      } else if (widget.initialEstimate == null || overrideOrderId != null) {
         final estResult = await repo.fetchEstimateByOrderId(orderId);
         await estResult.when(
           success: (existingEst) async {
@@ -339,6 +467,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   void _recalculateTotals() {
+    if (!_isEditable) return;
     final subtotal = EstimateModel.calculateSubtotalFromItems(_items);
     final discountIdr = int.tryParse(_discountController.text.trim()) ?? 0;
     final discountCents = EstimateModel.idrToCents(discountIdr);
@@ -362,6 +491,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   void _addItem(EstimateItemType type, [String? desc, int? priceCents]) {
+    if (!_isEditable) return;
     final newItem = EstimateItemModel.create(
       id: 'temp-${DateTime.now().microsecondsSinceEpoch}',
       estimateId: _estimate.id,
@@ -379,7 +509,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   void _removeItem(int index) {
-    if (index < 0 || index >= _items.length) return;
+    if (!_isEditable || index < 0 || index >= _items.length) return;
     setState(() {
       _items.removeAt(index);
     });
@@ -387,7 +517,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   void _updateItemQuantity(int index, int delta) {
-    if (index < 0 || index >= _items.length) return;
+    if (!_isEditable || index < 0 || index >= _items.length) return;
     final item = _items[index];
     final nextQty = item.quantity + delta;
     if (nextQty <= 0) return;
@@ -402,14 +532,14 @@ class _AdminEstimateBuilderScreenState
   }
 
   void _updateItemDescription(int index, String desc) {
-    if (index < 0 || index >= _items.length) return;
+    if (!_isEditable || index < 0 || index >= _items.length) return;
     setState(() {
       _items[index] = _items[index].copyWith(description: desc);
     });
   }
 
   void _updateItemUnitPrice(int index, int unitPriceIdr) {
-    if (index < 0 || index >= _items.length) return;
+    if (!_isEditable || index < 0 || index >= _items.length) return;
     final cents = EstimateModel.idrToCents(unitPriceIdr);
     setState(() {
       _items[index] = _items[index].copyWith(
@@ -421,7 +551,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   void _toggleItemOptional(int index, bool val) {
-    if (index < 0 || index >= _items.length) return;
+    if (!_isEditable || index < 0 || index >= _items.length) return;
     setState(() {
       _items[index] = _items[index].copyWith(isOptional: val);
     });
@@ -443,6 +573,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   Future<void> _saveDraft() async {
+    if (!_isEditable) return;
     _recalculateTotals();
     final validationErr = _validateBeforePersist();
     if (validationErr != null) {
@@ -495,6 +626,7 @@ class _AdminEstimateBuilderScreenState
   }
 
   Future<void> _publishEstimate() async {
+    if (!_isEditable) return;
     _recalculateTotals();
     final validationErr = _validateBeforePersist();
     if (validationErr != null) {
@@ -747,6 +879,15 @@ class _AdminEstimateBuilderScreenState
                         ),
                         const SizedBox(height: 16),
                       ],
+                      if (!_isEditable) ...[
+                        _buildReadOnlyBanner(
+                          context,
+                          isDark,
+                          textColor,
+                          mutedColor,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       _buildOrderTelemetryCard(
                         context,
                         isDark,
@@ -888,31 +1029,168 @@ class _AdminEstimateBuilderScreenState
                 label: _estimate.status.displayName,
                 type: _getStatusBadgeType(_estimate.status),
               ),
+              if (!_isEditable)
+                const StatusBadge(
+                  label: 'READ ONLY',
+                  type: StatusBadgeType.neutral,
+                  icon: Icons.lock_outline,
+                ),
             ],
           ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          if (_isEditable)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  key: const Key('btn_save_draft'),
+                  onPressed: _isLoading ? null : _saveDraft,
+                  icon: const Icon(Icons.save_outlined, size: 18),
+                  label: const Text('Save Draft'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(120, 48),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  key: const Key('btn_publish_estimate'),
+                  onPressed: _isLoading ? null : _publishEstimate,
+                  icon: const Icon(Icons.send_rounded, size: 18),
+                  label: const Text('Publish to Customer'),
+                  style: ElevatedButton.styleFrom(
+                    minimumSize: const Size(180, 48),
+                    backgroundColor: AppColors.racingRed,
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReadOnlyBanner(
+    BuildContext context,
+    bool isDark,
+    Color textColor,
+    Color mutedColor,
+  ) {
+    final status = _estimate.status;
+    final Color accentColor;
+    final String headline;
+    final String description;
+    final String ctaLabel;
+    final IconData ctaIcon;
+    final VoidCallback onCtaTap;
+
+    final orderId = _selectedOrderId ?? widget.serviceOrderId ?? '';
+
+    switch (status) {
+      case EstimateStatus.approved:
+        accentColor = AppColors.success;
+        headline = 'Approved by Customer - Ready for Workshop Dispatch';
+        description =
+            'This estimate is approved and locked against edits. Open Workshop Floor to dispatch repair operations.';
+        ctaLabel = 'OPEN WORKSHOP FLOOR';
+        ctaIcon = Icons.warehouse_outlined;
+        onCtaTap = () {
+          GoRouter.maybeOf(context)?.go(RoutePaths.adminWorkshopFloor);
+        };
+      case EstimateStatus.partiallyApproved:
+        accentColor = AppColors.info;
+        headline = 'Partially Approved by Customer - Ready for Workshop Dispatch';
+        description =
+            'Customer authorized selected items on this estimate. Editing is locked; open Workshop Floor to dispatch approved items.';
+        ctaLabel = 'OPEN WORKSHOP FLOOR';
+        ctaIcon = Icons.warehouse_outlined;
+        onCtaTap = () {
+          GoRouter.maybeOf(context)?.go(RoutePaths.adminWorkshopFloor);
+        };
+      case EstimateStatus.rejected:
+        accentColor = AppColors.danger;
+        headline = 'Declined by Customer - Estimate Closed';
+        description =
+            'Customer declined this estimate revision. Editing is locked; review inspection findings before issuing a new revision.';
+        ctaLabel = 'VIEW CUSTOMER ORDER';
+        ctaIcon = Icons.fact_check_outlined;
+        onCtaTap = () {
+          final route = orderId.isNotEmpty
+              ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
+              : RoutePaths.adminInspectionReview;
+          GoRouter.maybeOf(context)?.go(route);
+        };
+      case EstimateStatus.superseded:
+        accentColor = AppColors.textSecondaryLight;
+        headline = 'Superseded Revision - Read Only';
+        description =
+            'A newer estimate revision replaced this record. Editing is disabled.';
+        ctaLabel = 'VIEW CUSTOMER ORDER';
+        ctaIcon = Icons.fact_check_outlined;
+        onCtaTap = () {
+          final route = orderId.isNotEmpty
+              ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
+              : RoutePaths.adminInspectionReview;
+          GoRouter.maybeOf(context)?.go(route);
+        };
+      case EstimateStatus.sent:
+      case EstimateStatus.draft:
+        accentColor = AppColors.warning;
+        headline = 'Sent to Customer - Awaiting Authorization';
+        description =
+            'This estimate has been published to the customer and is locked while awaiting authorization.';
+        ctaLabel = 'VIEW CUSTOMER ORDER';
+        ctaIcon = Icons.fact_check_outlined;
+        onCtaTap = () {
+          final route = orderId.isNotEmpty
+              ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
+              : RoutePaths.adminInspectionReview;
+          GoRouter.maybeOf(context)?.go(route);
+        };
+    }
+
+    return PitCard(
+      key: const Key('banner_estimate_readonly'),
+      padding: AppSpacing.p16,
+      accentBorderLeft: accentColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
-              OutlinedButton.icon(
-                key: const Key('btn_save_draft'),
-                onPressed: _isLoading ? null : _saveDraft,
-                icon: const Icon(Icons.save_outlined, size: 18),
-                label: const Text('Save Draft'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(120, 48),
+              Icon(Icons.lock_outline, size: 20, color: accentColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  headline,
+                  style: AppTypography.labelLarge(
+                    color: accentColor,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            description,
+            style: AppTypography.bodySmall(color: mutedColor),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
               ElevatedButton.icon(
-                key: const Key('btn_publish_estimate'),
-                onPressed: _isLoading ? null : _publishEstimate,
-                icon: const Icon(Icons.send_rounded, size: 18),
-                label: const Text('Publish to Customer'),
+                key: const Key('btn_readonly_next_step'),
+                onPressed: onCtaTap,
                 style: ElevatedButton.styleFrom(
-                  minimumSize: const Size(180, 48),
-                  backgroundColor: AppColors.racingRed,
+                  backgroundColor: accentColor,
                   foregroundColor: Colors.white,
+                  minimumSize: const Size(44, 44),
+                  elevation: 0,
                 ),
+                icon: Icon(ctaIcon, size: 18),
+                label: Text(ctaLabel),
               ),
             ],
           ),
@@ -961,11 +1239,13 @@ class _AdminEstimateBuilderScreenState
                 children: [
                   const Icon(Icons.speed, size: 18, color: AppColors.racingRed),
                   const SizedBox(width: 8),
-                  Text(
-                    'SERVICE ORDER TELEMETRY',
-                    style: AppTypography.labelLarge(
-                      color: textColor,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      'SERVICE ORDER TELEMETRY',
+                      style: AppTypography.labelLarge(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -1148,11 +1428,13 @@ class _AdminEstimateBuilderScreenState
                     color: AppColors.info,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    'DIAGNOSTIC FINDINGS & INSPECTION SUMMARY',
-                    style: AppTypography.labelLarge(
-                      color: textColor,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      'DIAGNOSTIC FINDINGS & INSPECTION SUMMARY',
+                      style: AppTypography.labelLarge(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -1230,19 +1512,22 @@ class _AdminEstimateBuilderScreenState
                       ),
                       const SizedBox(width: 8),
                       OutlinedButton.icon(
+                        key: Key('btn_add_finding_line_$index'),
                         style: OutlinedButton.styleFrom(
                           minimumSize: const Size(110, 48),
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                         ),
                         icon: const Icon(Icons.add, size: 16),
                         label: const Text('Add Line'),
-                        onPressed: () {
-                          _addItem(
-                            finding['suggested_type'] as EstimateItemType,
-                            finding['item_name'] as String,
-                            finding['suggested_price_cents'] as int?,
-                          );
-                        },
+                        onPressed: _isEditable
+                            ? () {
+                                _addItem(
+                                  finding['suggested_type'] as EstimateItemType,
+                                  finding['item_name'] as String,
+                                  finding['suggested_price_cents'] as int?,
+                                );
+                              }
+                            : null,
                       ),
                     ],
                   ),
@@ -1281,11 +1566,13 @@ class _AdminEstimateBuilderScreenState
                     color: AppColors.racingRed,
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    'ITEMIZED LINES EDITOR',
-                    style: AppTypography.labelLarge(
-                      color: textColor,
-                      fontWeight: FontWeight.w700,
+                  Flexible(
+                    child: Text(
+                      'ITEMIZED LINES EDITOR',
+                      style: AppTypography.labelLarge(
+                        color: textColor,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
@@ -1296,7 +1583,8 @@ class _AdminEstimateBuilderScreenState
                 children: [
                   OutlinedButton.icon(
                     key: const Key('btn_add_part'),
-                    onPressed: () => _addItem(EstimateItemType.part),
+                    onPressed:
+                        _isEditable ? () => _addItem(EstimateItemType.part) : null,
                     icon: const Icon(Icons.add, size: 16),
                     label: const Text('+ Part'),
                     style: OutlinedButton.styleFrom(
@@ -1305,7 +1593,9 @@ class _AdminEstimateBuilderScreenState
                   ),
                   OutlinedButton.icon(
                     key: const Key('btn_add_labor'),
-                    onPressed: () => _addItem(EstimateItemType.labor),
+                    onPressed: _isEditable
+                        ? () => _addItem(EstimateItemType.labor)
+                        : null,
                     icon: const Icon(Icons.add, size: 16),
                     label: const Text('+ Labor'),
                     style: OutlinedButton.styleFrom(
@@ -1314,7 +1604,9 @@ class _AdminEstimateBuilderScreenState
                   ),
                   OutlinedButton.icon(
                     key: const Key('btn_add_package'),
-                    onPressed: () => _addItem(EstimateItemType.package),
+                    onPressed: _isEditable
+                        ? () => _addItem(EstimateItemType.package)
+                        : null,
                     icon: const Icon(Icons.add, size: 16),
                     label: const Text('+ Package'),
                     style: OutlinedButton.styleFrom(
@@ -1403,19 +1695,23 @@ class _AdminEstimateBuilderScreenState
                     ),
                   );
                 }).toList(),
-                onChanged: (newType) {
-                  if (newType != null) {
-                    setState(() {
-                      _items[index] = item.copyWith(itemType: newType);
-                    });
-                  }
-                },
+                onChanged: _isEditable
+                    ? (newType) {
+                        if (newType != null) {
+                          setState(() {
+                            _items[index] = item.copyWith(itemType: newType);
+                          });
+                        }
+                      }
+                    : null,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: TextFormField(
                   key: Key('item_desc_field_$index'),
                   initialValue: item.description,
+                  enabled: _isEditable,
+                  readOnly: !_isEditable,
                   decoration: InputDecoration(
                     hintText: 'Item description or part SKU',
                     isDense: true,
@@ -1434,13 +1730,13 @@ class _AdminEstimateBuilderScreenState
               const SizedBox(width: 8),
               IconButton(
                 key: Key('btn_delete_item_$index'),
-                icon: const Icon(
+                icon: Icon(
                   Icons.delete_outline,
                   size: 20,
-                  color: AppColors.danger,
+                  color: _isEditable ? AppColors.danger : mutedColor,
                 ),
                 tooltip: 'Delete Line',
-                onPressed: () => _removeItem(index),
+                onPressed: _isEditable ? () => _removeItem(index) : null,
               ),
             ],
           ),
@@ -1462,7 +1758,9 @@ class _AdminEstimateBuilderScreenState
                       key: Key('btn_decrement_qty_$index'),
                       icon: const Icon(Icons.remove, size: 16),
                       tooltip: 'Decrease Quantity',
-                      onPressed: () => _updateItemQuantity(index, -1),
+                      onPressed: _isEditable
+                          ? () => _updateItemQuantity(index, -1)
+                          : null,
                     ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -1479,7 +1777,9 @@ class _AdminEstimateBuilderScreenState
                       key: Key('btn_increment_qty_$index'),
                       icon: const Icon(Icons.add, size: 16),
                       tooltip: 'Increase Quantity',
-                      onPressed: () => _updateItemQuantity(index, 1),
+                      onPressed: _isEditable
+                          ? () => _updateItemQuantity(index, 1)
+                          : null,
                     ),
                   ],
                 ),
@@ -1490,6 +1790,8 @@ class _AdminEstimateBuilderScreenState
                   key: Key('item_unit_price_field_$index'),
                   initialValue:
                       EstimateModel.centsToIdr(item.unitPriceCents).toString(),
+                  enabled: _isEditable,
+                  readOnly: !_isEditable,
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   decoration: InputDecoration(
@@ -1534,7 +1836,9 @@ class _AdminEstimateBuilderScreenState
                   key: Key('item_optional_chip_$index'),
                   label: const Text('OPTIONAL'),
                   selected: item.isOptional,
-                  onSelected: (val) => _toggleItemOptional(index, val),
+                  onSelected: _isEditable
+                      ? (val) => _toggleItemOptional(index, val)
+                      : null,
                   selectedColor: AppColors.warning.withValues(alpha: 0.25),
                   checkmarkColor: AppColors.warning,
                   labelStyle: AppTypography.telemetrySmall(
@@ -1576,6 +1880,8 @@ class _AdminEstimateBuilderScreenState
               TextFormField(
                 key: const Key('field_estimate_notes'),
                 controller: _notesController,
+                enabled: _isEditable,
+                readOnly: !_isEditable,
                 maxLines: 4,
                 decoration: InputDecoration(
                   hintText:
@@ -1586,6 +1892,7 @@ class _AdminEstimateBuilderScreenState
                 ),
                 style: AppTypography.bodyMedium(color: textColor),
                 onChanged: (val) {
+                  if (!_isEditable) return;
                   setState(() {
                     _estimate = _estimate.copyWith(notes: val.trim());
                   });
@@ -1619,15 +1926,20 @@ class _AdminEstimateBuilderScreenState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'DISCOUNT (IDR)',
-                    style: AppTypography.bodyMedium(color: mutedColor),
+                  Expanded(
+                    child: Text(
+                      'DISCOUNT (IDR)',
+                      style: AppTypography.bodyMedium(color: mutedColor),
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   SizedBox(
                     width: 140,
                     child: TextFormField(
                       key: const Key('field_discount_input'),
                       controller: _discountController,
+                      enabled: _isEditable,
+                      readOnly: !_isEditable,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                       decoration: InputDecoration(
@@ -1658,11 +1970,13 @@ class _AdminEstimateBuilderScreenState
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'GRAND TOTAL',
-                    style: AppTypography.headlineSmall(
-                      color: textColor,
-                    ).copyWith(fontWeight: FontWeight.w700),
+                  Expanded(
+                    child: Text(
+                      'GRAND TOTAL',
+                      style: AppTypography.headlineSmall(
+                        color: textColor,
+                      ).copyWith(fontWeight: FontWeight.w700),
+                    ),
                   ),
                   Text(
                     _estimate.formattedTotal,
@@ -1690,7 +2004,10 @@ class _AdminEstimateBuilderScreenState
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: AppTypography.bodyMedium(color: color)),
+        Expanded(
+          child: Text(label, style: AppTypography.bodyMedium(color: color)),
+        ),
+        const SizedBox(width: 8),
         Text(
           value,
           style: isMono
@@ -1708,6 +2025,9 @@ class _AdminEstimateBuilderScreenState
   }
 
   Widget _buildBottomActionButtons() {
+    if (!_isEditable) {
+      return const SizedBox.shrink();
+    }
     return Wrap(
       alignment: WrapAlignment.end,
       spacing: 16,

@@ -164,13 +164,18 @@ void main() {
     serviceOrder: testOrder,
   );
 
-  Widget buildScreen(FakeQcRepository repo, {String? serviceOrderId}) {
+  Widget buildScreen(
+    FakeQcRepository repo, {
+    String? serviceOrderId,
+    String? qcInspectionId,
+  }) {
     return ProviderScope(
       child: MaterialApp(
         theme: AppTheme.lightTheme,
         home: AdminQcScreen(
           repository: repo,
           serviceOrderId: serviceOrderId,
+          qcInspectionId: qcInspectionId,
         ),
       ),
     );
@@ -372,6 +377,135 @@ void main() {
       expect(repo.recordQcResultCalled, isTrue);
       expect(repo.lastRecordedStatus, QcStatus.passed);
       expect(find.text('GO TO INVOICES'), findsOneWidget);
+      expect(find.byKey(const Key('banner_qc_finalized')), findsOneWidget);
+      expect(find.byKey(const Key('qc_pass_button')), findsNothing);
+      expect(find.byKey(const Key('qc_fail_return_button')), findsNothing);
+    });
+
+    testWidgets(
+        'finalized passed QC shows banner with Invoices and Handover CTAs, disables switches, locks notes, and hides submit buttons at 375px',
+        (tester) async {
+      tester.view.physicalSize = const Size(375, 812);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final allPassedItems =
+          testItems.map((i) => i.copyWith(isPassed: true)).toList();
+      final passedInspection = testInspection.copyWith(
+        id: 'qc-passed-1',
+        status: QcStatus.passed,
+        items: allPassedItems,
+        notes: 'Road test passed cleanly',
+      );
+      final repo = FakeQcRepository(
+        pendingOrders: const [],
+        inspection: passedInspection,
+      );
+
+      await tester.pumpWidget(
+        buildScreen(repo, qcInspectionId: 'qc-passed-1'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('banner_qc_finalized')), findsOneWidget);
+      expect(find.text('QUALITY CONTROL PASSED - FINALIZED'), findsOneWidget);
+      expect(find.byKey(const Key('btn_qc_finalized_invoices')), findsOneWidget);
+      expect(find.byKey(const Key('btn_qc_finalized_handover')), findsOneWidget);
+      expect(find.byKey(const Key('qc_pass_button')), findsNothing);
+      expect(find.byKey(const Key('qc_fail_return_button')), findsNothing);
+      expect(find.byKey(const Key('btn_qc_pass_all')), findsNothing);
+
+      // Switches are absorbed/disabled and do not alter completion count
+      final failSwitch = find.byKey(const Key('qc_toggle_fail_item-mech-1'));
+      await tester.ensureVisible(failSwitch);
+      await tester.tap(failSwitch, warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      expect(find.text('CHECKLIST COMPLETION: 5 OF 5 VERIFIED'), findsOneWidget);
+      expect(
+        tester
+            .widget<InkWell>(failSwitch)
+            .onTap,
+        isNull,
+      );
+
+      final notesField = tester.widget<TextField>(
+        find.byKey(const Key('qc_general_notes_input')),
+      );
+      expect(notesField.readOnly, isTrue);
+
+      await tester.enterText(
+        find.byKey(const Key('qc_general_notes_input')),
+        'Attempted overwrite',
+      );
+      await tester.pumpAndSettle();
+      expect(notesField.controller?.text, 'Road test passed cleanly');
+    });
+
+    testWidgets(
+        'finalized failed QC shows rework banner with Workshop Floor CTA, locks switches and item notes, and hides action buttons',
+        (tester) async {
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final failedInspection = testInspection.copyWith(
+        id: 'qc-failed-1',
+        status: QcStatus.failed,
+        correctionNotes: 'Re-bleed rear brake caliper and re-torque',
+        failureReason: 'Re-bleed rear brake caliper and re-torque',
+      );
+      final repo = FakeQcRepository(
+        pendingOrders: const [],
+        inspection: failedInspection,
+      );
+
+      await tester.pumpWidget(
+        buildScreen(repo, qcInspectionId: 'qc-failed-1'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('banner_qc_finalized')), findsOneWidget);
+      expect(
+        find.text('QUALITY CONTROL FAILED - RETURNED TO REPAIR'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Correction Notes: Re-bleed rear brake caliper and re-torque'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('btn_qc_finalized_workshop_floor')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('qc_pass_button')), findsNothing);
+      expect(find.byKey(const Key('qc_fail_return_button')), findsNothing);
+
+      final passSwitch = find.byKey(const Key('qc_toggle_pass_item-elec-1'));
+      await tester.ensureVisible(passSwitch);
+      await tester.tap(passSwitch, warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      expect(find.text('CHECKLIST COMPLETION: 3 OF 5 VERIFIED'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('qc_item_notes_item-elec-1')))
+            .readOnly,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('qc_general_notes_input')))
+            .readOnly,
+        isTrue,
+      );
     });
   });
 }

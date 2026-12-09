@@ -394,5 +394,309 @@ void main() {
       expect(capturedItems!.first['unit_price_cents'], 25000000);
       expect(capturedItems!.first['total_price_cents'], 50000000);
     });
+
+    testWidgets(
+        'hides create-estimate-button and shows lock banner when active non-supplementary estimate exists or order is in_progress',
+        (tester) async {
+      final repoPending = FakeAdminReviewRepository(
+        telemetry: testTelemetry,
+        inspection: testInspection,
+        findings: testFindings,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-101',
+              repository: repoPending,
+              initialPrimaryEstimates: const [
+                {
+                  'id': 'est-sent-1',
+                  'service_order_id': 'so-101',
+                  'status': 'sent',
+                  'revision_number': 1,
+                  'is_supplementary': false,
+                },
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('create-estimate-button')), findsNothing);
+      expect(find.byKey(const Key('banner_estimate_locked')), findsOneWidget);
+      expect(find.byKey(const Key('btn_view_locked_estimate')), findsOneWidget);
+      expect(
+        find.byKey(const Key('btn_open_workshop_floor_from_review')),
+        findsOneWidget,
+      );
+
+      // Order already in_progress also locks create-estimate-button
+      const inProgressTelemetry = ServiceOrderTelemetry(
+        orderId: 'so-102',
+        orderNumber: 'SO-2026-0144',
+        customerName: 'Alex Pratama',
+        customerPhone: '+62 812-9988-7766',
+        licensePlate: 'B 9912 SPO',
+        make: 'Honda',
+        model: 'Civic Type R (FL5)',
+        year: 2023,
+        odometer: 14250,
+        customerComplaint: 'Brake judder at high speeds',
+        assignedBay: 'Bay 02',
+        status: 'in_progress',
+      );
+      final repoInProgress = FakeAdminReviewRepository(
+        telemetry: inProgressTelemetry,
+        inspection: testInspection.copyWith(serviceOrderId: 'so-102'),
+        findings: testFindings,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              key: const ValueKey('review_in_progress'),
+              serviceOrderId: 'so-102',
+              inspectionId: 'insp-101',
+              repository: repoInProgress,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('create-estimate-button')), findsNothing);
+      expect(find.byKey(const Key('banner_estimate_locked')), findsOneWidget);
+
+      // Rejected / supplementary estimates do NOT block creating a primary estimate
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              key: const ValueKey('review_rejected_supp'),
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-101',
+              repository: repoPending,
+              initialPrimaryEstimates: const [
+                {
+                  'id': 'est-rej-1',
+                  'service_order_id': 'so-101',
+                  'status': 'rejected',
+                  'revision_number': 1,
+                  'is_supplementary': false,
+                },
+                {
+                  'id': 'est-supp-1',
+                  'service_order_id': 'so-101',
+                  'status': 'sent',
+                  'revision_number': 2,
+                  'is_supplementary': true,
+                },
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('create-estimate-button')), findsOneWidget);
+      expect(find.byKey(const Key('banner_estimate_locked')), findsNothing);
+    });
+
+    testWidgets(
+        'allows assigning mechanic on active unassigned inspection and hides button when completed',
+        (tester) async {
+      String? capturedInspectionId;
+      String? capturedMechanicId;
+
+      final unassignedInspection = InspectionModel(
+        id: 'insp-unassigned',
+        serviceOrderId: 'so-101',
+        mechanicId: null,
+        status: InspectionStatus.assigned,
+        createdAt: DateTime(2026, 12, 1),
+        updatedAt: DateTime(2026, 12, 1),
+      );
+
+      final repo = FakeAdminReviewRepository(
+        telemetry: testTelemetry,
+        inspection: unassignedInspection,
+        findings: testFindings,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-unassigned',
+              repository: repo,
+              initialMechanics: const [
+                {'id': 'mech-sergio', 'full_name': 'Sergio Perez'},
+                {'id': 'mech-max', 'full_name': 'Max Verstappen'},
+              ],
+              onAssignInspectionMechanicOverride: (inspId, mechId) async {
+                capturedInspectionId = inspId;
+                capturedMechanicId = mechId;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Inspector: Unassigned'), findsOneWidget);
+      final assignBtn = find.byKey(const Key('btn_assign_inspection_mechanic'));
+      expect(assignBtn, findsOneWidget);
+      await tester.ensureVisible(assignBtn);
+      await tester.tap(assignBtn);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('btn_confirm_inspection_mechanic')));
+      await tester.pumpAndSettle();
+
+      expect(capturedInspectionId, 'insp-unassigned');
+      expect(capturedMechanicId, 'mech-sergio');
+      expect(find.text('Inspector: Sergio Perez'), findsOneWidget);
+
+      // Completed inspection hides ASSIGN MECHANIC
+      final completedRepo = FakeAdminReviewRepository(
+        telemetry: testTelemetry,
+        inspection: testInspection,
+        findings: testFindings,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              key: const ValueKey('review_completed'),
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-101',
+              repository: completedRepo,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('btn_assign_inspection_mechanic')),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+        'updates additional finding status via MARK REVIEWED, DISMISS, and supplementary estimate linkage',
+        (tester) async {
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.view.physicalSize = const Size(375, 812);
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final statusUpdates = <(String, String)>[];
+      final repo = FakeAdminReviewRepository(
+        telemetry: testTelemetry,
+        inspection: testInspection,
+        findings: testFindings,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: AdminInspectionReviewScreen(
+              serviceOrderId: 'so-101',
+              inspectionId: 'insp-101',
+              repository: repo,
+              initialAdditionalFindings: const [
+                {
+                  'id': 'af-10',
+                  'service_order_id': 'so-101',
+                  'title': 'Leaking Steering Rack Boot',
+                  'description': 'Fluid weeping at left inner tie rod boot.',
+                  'severity': 'high',
+                  'status': 'reported',
+                  'reporter_name': 'Charles Leclerc',
+                },
+                {
+                  'id': 'af-11',
+                  'service_order_id': 'so-101',
+                  'title': 'Worn Sway Bar End Link',
+                  'description': 'Play detected in rear right link.',
+                  'severity': 'medium',
+                  'status': 'reported',
+                  'reporter_name': 'Sergio Perez',
+                },
+              ],
+              onUpdateAdditionalFindingStatusOverride:
+                  (findingId, status) async {
+                statusUpdates.add((findingId, status));
+              },
+              onCreateSupplementaryEstimateOverride: ({
+                required serviceOrderId,
+                required items,
+                required taxPercent,
+                notes,
+              }) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byKey(const Key('badge_finding_status_af-10')), findsOneWidget);
+      expect(find.text('REPORTED'), findsNWidgets(2));
+
+      final markReviewedBtn =
+          find.byKey(const Key('btn_mark_reviewed_finding_af-10'));
+      await tester.ensureVisible(markReviewedBtn);
+      await tester.tap(markReviewedBtn);
+      await tester.pumpAndSettle();
+
+      expect(statusUpdates, contains(('af-10', 'reviewed')));
+      expect(find.text('REVIEWED'), findsOneWidget);
+      expect(
+        find.byKey(const Key('btn_mark_reviewed_finding_af-10')),
+        findsNothing,
+      );
+
+      final dismissBtn = find.byKey(const Key('btn_dismiss_finding_af-11'));
+      await tester.ensureVisible(dismissBtn);
+      await tester.tap(dismissBtn);
+      await tester.pumpAndSettle();
+
+      expect(statusUpdates, contains(('af-11', 'dismissed')));
+      expect(find.text('DISMISSED'), findsOneWidget);
+      expect(find.byKey(const Key('btn_dismiss_finding_af-11')), findsNothing);
+
+      final suppCardBtn =
+          find.byKey(const Key('btn_supplementary_estimate_finding_af-10'));
+      await tester.ensureVisible(suppCardBtn);
+      await tester.tap(suppCardBtn);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('supplementary_item_price_0')),
+        '350000',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('btn_publish_supplementary_estimate')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(statusUpdates, contains(('af-10', 'estimated')));
+      expect(find.text('ESTIMATED'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }
