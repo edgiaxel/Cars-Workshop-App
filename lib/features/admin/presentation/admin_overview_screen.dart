@@ -289,6 +289,16 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
                   ),
                   const SizedBox(height: 12),
                   AdminOverviewNavBanner(
+                    key: const Key('card_admin_nav_estimates'),
+                    icon: Icons.fact_check_outlined,
+                    accentColor: AppColors.warning,
+                    title: 'ESTIMATES & COUNTER APPROVALS',
+                    subtitle:
+                        'Build estimates, approve at counter for walk-in or registered customers, and manage $_awaitingAuthCount pending authorization.',
+                    onTap: () => context.go(RoutePaths.adminEstimateBuilder),
+                  ),
+                  const SizedBox(height: 12),
+                  AdminOverviewNavBanner(
                     key: const Key('card_admin_nav_inventory'),
                     icon: Icons.inventory_2_outlined,
                     accentColor: AppColors.info,
@@ -321,6 +331,8 @@ class _AdminOverviewScreenState extends ConsumerState<AdminOverviewScreen> {
                       inProgressCount: _inProgressCount,
                       awaitingAuthCount: _awaitingAuthCount,
                       qcPendingCount: _qcPendingCount,
+                      onTapAwaitingAuth: () =>
+                          context.go(RoutePaths.adminEstimateBuilder),
                     ),
                     const SizedBox(height: 16),
                     Text(

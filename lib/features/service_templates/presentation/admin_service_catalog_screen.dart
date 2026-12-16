@@ -218,7 +218,7 @@ class _AdminServiceCatalogScreenState
       roleTitle: 'Service Catalog',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 13,
+      currentIndex: 14,
       navItems: RoleNavigation.adminNavItems,
       mobileNavItems: RoleNavigation.adminMobileNavItems,
       showBackButton: true,
@@ -231,7 +231,7 @@ class _AdminServiceCatalogScreenState
         context,
         RoleNavigation.adminNavItems,
         index,
-        currentIndex: 13,
+        currentIndex: 14,
       ),
       onLogout: () async {
         await ref.read(authNotifierProvider.notifier).signOut();

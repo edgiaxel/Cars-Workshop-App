@@ -933,6 +933,8 @@ class AdminInspectionActionBar extends StatelessWidget {
     required this.onCreateSupplementaryEstimate,
     required this.onViewLockedEstimate,
     required this.onOpenWorkshopFloor,
+    this.isPrimaryEstimatePendingApproval = false,
+    this.onApproveAtCounter,
   });
 
   final bool hasOrder;
@@ -946,6 +948,8 @@ class AdminInspectionActionBar extends StatelessWidget {
   final VoidCallback onCreateSupplementaryEstimate;
   final VoidCallback onViewLockedEstimate;
   final VoidCallback onOpenWorkshopFloor;
+  final bool isPrimaryEstimatePendingApproval;
+  final VoidCallback? onApproveAtCounter;
 
   @override
   Widget build(BuildContext context) {
@@ -997,6 +1001,19 @@ class AdminInspectionActionBar extends StatelessWidget {
                         ),
                         icon: const Icon(Icons.visibility_outlined, size: 18),
                         label: const Text('VIEW ESTIMATE'),
+                      ),
+                    if (orderId.isNotEmpty && isPrimaryEstimatePendingApproval)
+                      ElevatedButton.icon(
+                        key: const Key('btn_approve_locked_estimate_counter'),
+                        onPressed: onApproveAtCounter ?? onViewLockedEstimate,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.success,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(44, 44),
+                          elevation: 0,
+                        ),
+                        icon: const Icon(Icons.verified_outlined, size: 18),
+                        label: const Text('APPROVE AT COUNTER'),
                       ),
                     OutlinedButton.icon(
                       key: const Key('btn_open_workshop_floor_from_review'),

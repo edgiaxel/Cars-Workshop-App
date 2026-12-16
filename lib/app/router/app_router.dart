@@ -153,7 +153,11 @@ final GoRouter appRouter = GoRouter(
       path: RoutePaths.adminEstimateBuilder,
       builder: (context, state) {
         final orderId = state.uri.queryParameters['orderId'];
-        return AdminEstimateBuilderScreen(serviceOrderId: orderId);
+        final estimateId = state.uri.queryParameters['estimateId'];
+        return AdminEstimateBuilderScreen(
+          serviceOrderId: orderId,
+          estimateId: estimateId,
+        );
       },
     ),
     GoRoute(

@@ -170,7 +170,7 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
       context,
       RoleNavigation.adminNavItems,
       index,
-      currentIndex: 11,
+      currentIndex: 12,
     );
   }
 
@@ -190,7 +190,7 @@ class _AdminReportsScreenState extends ConsumerState<AdminReportsScreen>
       roleTitle: 'Workshop Reports & Analytics',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 11,
+      currentIndex: 12,
       onNavIndexChanged: _onNavChanged,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice: 'FINANCIAL TELEMETRY',

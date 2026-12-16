@@ -401,6 +401,15 @@ class _AdminInspectionReviewScreenState
     return _lockedOrderStatuses.contains(orderStatus);
   }
 
+  bool get _isPrimaryEstimatePendingApproval {
+    final activeStatus = (_activePrimaryEstimate?['status'] as String? ?? '')
+        .toLowerCase()
+        .trim();
+    if (activeStatus == 'sent') return true;
+    final orderStatus = (_telemetry?.status ?? '').toLowerCase().trim();
+    return orderStatus == 'estimate_pending';
+  }
+
   bool get _canAssignInspectionMechanic =>
       _inspection != null &&
       _inspection!.status != InspectionStatus.completed &&
@@ -1307,6 +1316,8 @@ class _AdminInspectionReviewScreenState
                 hasTelemetry: _telemetry != null,
                 orderId: activeOrderId ?? '',
                 isPrimaryEstimateLocked: _isPrimaryEstimateLocked,
+                isPrimaryEstimatePendingApproval:
+                    _isPrimaryEstimatePendingApproval,
                 lockExplanation: _buildLockExplanation(),
                 hasEstimatePendingFindings: hasEstimatePendingFindings,
                 onCreateEstimate: _navigateToEstimate,
@@ -1317,6 +1328,15 @@ class _AdminInspectionReviewScreenState
                 onViewLockedEstimate: () {
                   GoRouter.maybeOf(context)?.go(
                     '${RoutePaths.adminEstimateBuilder}?orderId=$activeOrderId',
+                  );
+                },
+                onApproveAtCounter: () {
+                  final estId = _activePrimaryEstimate?['id'] as String?;
+                  final query = (estId != null && estId.isNotEmpty)
+                      ? 'orderId=$activeOrderId&estimateId=$estId'
+                      : 'orderId=$activeOrderId';
+                  GoRouter.maybeOf(context)?.go(
+                    '${RoutePaths.adminEstimateBuilder}?$query',
                   );
                 },
                 onOpenWorkshopFloor: () {

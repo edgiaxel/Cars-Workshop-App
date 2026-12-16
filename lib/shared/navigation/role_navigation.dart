@@ -49,6 +49,13 @@ class RoleNavigation {
       section: 'OPERATIONS',
     ),
     RoleNavItem(
+      label: 'Estimates & Approvals',
+      icon: Icons.receipt_long_outlined,
+      selectedIcon: Icons.receipt_long,
+      path: RoutePaths.adminEstimateBuilder,
+      section: 'OPERATIONS',
+    ),
+    RoleNavItem(
       label: 'Inventory & Stock',
       icon: Icons.inventory_2_outlined,
       selectedIcon: Icons.inventory_2,

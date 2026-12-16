@@ -240,7 +240,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
       roleTitle: 'Vehicle Handover & Delivery',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 10,
+      currentIndex: 11,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice: telemetryNotice,
       actions: [
@@ -255,7 +255,7 @@ class _AdminHandoverScreenState extends ConsumerState<AdminHandoverScreen> {
         context,
         RoleNavigation.adminNavItems,
         index,
-        currentIndex: 10,
+        currentIndex: 11,
       ),
       onLogout: () async {
         await ref.read(authNotifierProvider.notifier).signOut();

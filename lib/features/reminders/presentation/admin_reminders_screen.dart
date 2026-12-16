@@ -139,7 +139,7 @@ class _AdminRemindersScreenState extends ConsumerState<AdminRemindersScreen> {
       context,
       RoleNavigation.adminNavItems,
       index,
-      currentIndex: 12,
+      currentIndex: 13,
     );
   }
 
@@ -156,7 +156,7 @@ class _AdminRemindersScreenState extends ConsumerState<AdminRemindersScreen> {
       roleTitle: 'Service Reminders Queue',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 12,
+      currentIndex: 13,
       onNavIndexChanged: _onNavChanged,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice: '${_reminders.length} QUEUED REMINDERS',

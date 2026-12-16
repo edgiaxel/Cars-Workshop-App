@@ -114,6 +114,9 @@ class _AdminWorkshopFloorScreenState
     _unassignedOrders = _allActiveOrders.where((order) {
       return !occupiedOrderIds.contains(order.id) &&
           (order.status == 'estimate_approved' ||
+              order.status == 'estimate_pending' ||
+              order.status == 'inspection_completed' ||
+              order.status == 'estimate_rejected' ||
               order.status == 'in_progress' ||
               order.status == 'inspection_pending');
     }).toList();
@@ -968,6 +971,9 @@ class _AdminWorkshopFloorScreenState
                               undispatchedOrderIds: _undispatchedOrderIds,
                               onAssignBay: _showAssignBayModal,
                               onDispatchOrder: _openDispatchModal,
+                              onOpenEstimateBuilder: (orderId) => context.go(
+                                '${RoutePaths.adminEstimateBuilder}?orderId=$orderId',
+                              ),
                             ),
                             const SizedBox(height: 24),
                             AdminAssistanceRequestsSection(

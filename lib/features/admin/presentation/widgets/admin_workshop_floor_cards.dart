@@ -662,7 +662,9 @@ class _BayQuickActions extends StatelessWidget {
             key: Key('btn_bay_estimate_${bay.bayNumber}'),
             style: OutlinedButton.styleFrom(minimumSize: const Size(44, 44)),
             icon: const Icon(Icons.calculate_outlined, size: 16),
-            label: const Text('ESTIMATE'),
+            label: Text(
+              status == 'estimate_pending' ? 'APPROVE ESTIMATE' : 'ESTIMATE',
+            ),
             onPressed: () => onOpenEstimateBuilder(orderId),
           ),
       ],
@@ -678,12 +680,14 @@ class AdminUnassignedQueueSection extends StatelessWidget {
     required this.undispatchedOrderIds,
     required this.onAssignBay,
     required this.onDispatchOrder,
+    this.onOpenEstimateBuilder,
   });
 
   final List<ServiceOrderModel> orders;
   final Set<String> undispatchedOrderIds;
   final ValueChanged<ServiceOrderModel> onAssignBay;
   final ValueChanged<ServiceOrderModel> onDispatchOrder;
+  final ValueChanged<String>? onOpenEstimateBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -715,6 +719,9 @@ class AdminUnassignedQueueSection extends StatelessWidget {
         final canDispatch = order.status == 'estimate_approved' ||
             (order.status == 'in_progress' &&
                 undispatchedOrderIds.contains(order.id));
+        final canOpenEstimate = order.status == 'inspection_completed' ||
+            order.status == 'estimate_pending' ||
+            order.status == 'estimate_rejected';
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: PitCard(
@@ -765,6 +772,27 @@ class AdminUnassignedQueueSection extends StatelessWidget {
                       label: const Text('ASSIGN BAY'),
                       onPressed: () => onAssignBay(order),
                     ),
+                    if (canOpenEstimate && onOpenEstimateBuilder != null)
+                      ElevatedButton.icon(
+                        key: Key('btn_unassigned_estimate_${order.id}'),
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                          backgroundColor: order.status == 'estimate_pending'
+                              ? AppColors.success
+                              : AppColors.info,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: AppSpacing.roundedSmall,
+                          ),
+                        ),
+                        icon: const Icon(Icons.fact_check_outlined, size: 16),
+                        label: Text(
+                          order.status == 'estimate_pending'
+                              ? 'APPROVE ESTIMATE'
+                              : 'CREATE ESTIMATE',
+                        ),
+                        onPressed: () => onOpenEstimateBuilder!(order.id),
+                      ),
                     if (canDispatch)
                       ElevatedButton.icon(
                         key: Key('btn_dispatch_ops_${order.id}'),

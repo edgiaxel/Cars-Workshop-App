@@ -291,7 +291,7 @@ class _AdminEstimateBuilderScreenState
     final ordersResp = await client
         .from('service_orders')
         .select(
-          'id, order_number, status, service_template_id, created_at, customers(full_name), vehicles(license_plate, make, model)',
+          'id, order_number, status, service_template_id, created_at, customers(full_name, is_guest, profile_id), vehicles(license_plate, make, model)',
         )
         .inFilter(
           'status',
@@ -403,18 +403,40 @@ class _AdminEstimateBuilderScreenState
         _eligibleOrders = await _loadEligibleOrders(client);
       }
 
-      final orderId = overrideOrderId ??
+      final rawOrderId = overrideOrderId ??
           preloadedEstimateById?.serviceOrderId ??
           widget.serviceOrderId ??
           (_eligibleOrders.isNotEmpty
               ? _eligibleOrders.first['id'] as String?
               : null);
 
+      // When arriving via sidebar/dashboard with no draftable orders, open the first sent estimate so Counter Approval is visible immediately.
+      if (rawOrderId == null &&
+          preloadedEstimateById == null &&
+          overrideEstimateId == null &&
+          widget.serviceOrderId == null &&
+          widget.estimateId == null &&
+          _pendingApprovalEstimates.isNotEmpty) {
+        final firstPendingEstId =
+            _pendingApprovalEstimates.first['id'] as String?;
+        if (firstPendingEstId != null && firstPendingEstId.isNotEmpty) {
+          final byIdRes = await repo.fetchEstimateById(firstPendingEstId);
+          byIdRes.when(
+            success: (est) => preloadedEstimateById = est,
+            failure: (_) {},
+          );
+        }
+      }
+
+      final orderId = rawOrderId ?? preloadedEstimateById?.serviceOrderId;
+
       if (orderId == null || orderId.isEmpty) {
         if (mounted) {
           setState(() {
             _hasActiveOrder = false;
             _selectedOrderId = null;
+            _serviceTemplateId = null;
+            _linkedTemplate = null;
             _isLoading = false;
           });
         }
@@ -423,6 +445,8 @@ class _AdminEstimateBuilderScreenState
 
       _selectedOrderId = orderId;
       _hasActiveOrder = true;
+      _serviceTemplateId = null;
+      _linkedTemplate = null;
 
       final orderResult = await repo.fetchServiceOrderSummary(orderId);
       orderResult.when(
@@ -1096,12 +1120,12 @@ class _AdminEstimateBuilderScreenState
         if (context.mounted) context.go(RoutePaths.login);
       },
       navItems: RoleNavigation.adminNavItems,
-      currentIndex: 3,
+      currentIndex: 5,
       onNavIndexChanged: (index) => RoleNavigation.navigate(
         context,
         RoleNavigation.adminNavItems,
         index,
-        currentIndex: 3,
+        currentIndex: 5,
       ),
       telemetryNotice: _hasActiveOrder
           ? 'BAY: $_assignedBay • ${_items.length} ITEMS'
@@ -1234,6 +1258,7 @@ class _AdminEstimateBuilderScreenState
                         onSaveDraft: _saveDraft,
                         onPublishEstimate: _publishEstimate,
                         onApproveAtCounter: _approveAtCounter,
+                        onDeclineAtCounter: _declineAtCounter,
                         isWalkInGuest: _isWalkInGuest ?? false,
                       ),
                       const SizedBox(height: 16),

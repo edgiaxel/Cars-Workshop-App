@@ -192,7 +192,7 @@ class _AdminPartRequestsScreenState
       context,
       RoleNavigation.adminNavItems,
       index,
-      currentIndex: 6,
+      currentIndex: 7,
     );
   }
 
@@ -284,7 +284,7 @@ class _AdminPartRequestsScreenState
       roleTitle: 'Floor Part Coordination',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 6,
+      currentIndex: 7,
       onNavIndexChanged: _onNavChanged,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice: '$pendingCount PENDING FLOOR REQUESTS',

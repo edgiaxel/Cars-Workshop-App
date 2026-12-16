@@ -138,7 +138,7 @@ class _AdminMechanicEarningsScreenState
       context,
       RoleNavigation.adminNavItems,
       index,
-      currentIndex: 7,
+      currentIndex: 8,
     );
   }
 
@@ -165,7 +165,7 @@ class _AdminMechanicEarningsScreenState
       roleTitle: 'Mechanic Compensation',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 7,
+      currentIndex: 8,
       onNavIndexChanged: _onNavChanged,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice: '${_profiles.length} ACTIVE TECHNICIANS',

@@ -56,8 +56,10 @@ class EstimateOrderSelectorCard extends StatelessWidget {
                 items: eligibleOrders.map((o) {
                   final id = o['id'] as String;
                   final num = o['order_number'] as String? ?? id;
-                  final cust =
-                      (o['customers'] as Map?)?['full_name'] as String? ?? '';
+                  final custMap = o['customers'] as Map?;
+                  final cust = custMap?['full_name'] as String? ?? '';
+                  final isGuest = custMap?['is_guest'] == true;
+                  final channelTag = isGuest ? ' (Walk-in)' : '';
                   final plate =
                       (o['vehicles'] as Map?)?['license_plate'] as String? ??
                           '';
@@ -65,7 +67,7 @@ class EstimateOrderSelectorCard extends StatelessWidget {
                   return DropdownMenuItem<String>(
                     value: id,
                     child: Text(
-                      '$num • $cust ($plate) [$status]',
+                      '$num • $cust$channelTag ($plate) [$status]',
                       style: AppTypography.bodyMedium(color: textColor),
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -252,6 +254,7 @@ class EstimateHeaderBanner extends StatelessWidget {
     required this.onSaveDraft,
     required this.onPublishEstimate,
     this.onApproveAtCounter,
+    this.onDeclineAtCounter,
     this.isWalkInGuest = false,
   });
 
@@ -261,6 +264,7 @@ class EstimateHeaderBanner extends StatelessWidget {
   final VoidCallback onSaveDraft;
   final VoidCallback onPublishEstimate;
   final VoidCallback? onApproveAtCounter;
+  final VoidCallback? onDeclineAtCounter;
   final bool isWalkInGuest;
 
   StatusBadgeType _getStatusBadgeType(EstimateStatus status) {
@@ -371,6 +375,42 @@ class EstimateHeaderBanner extends StatelessWidget {
                     ),
                     style: ElevatedButton.styleFrom(
                       minimumSize: const Size(180, 48),
+                      backgroundColor: AppColors.success,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+              ],
+            )
+          else if (estimate.status == EstimateStatus.sent &&
+              (onApproveAtCounter != null || onDeclineAtCounter != null))
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (onDeclineAtCounter != null)
+                  OutlinedButton.icon(
+                    key: const Key('btn_header_decline_sent'),
+                    onPressed: isLoading ? null : onDeclineAtCounter,
+                    icon: const Icon(Icons.cancel_outlined, size: 18),
+                    label: const Text('Decline'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.danger,
+                      side: const BorderSide(color: AppColors.danger),
+                      minimumSize: const Size(110, 48),
+                    ),
+                  ),
+                if (onApproveAtCounter != null)
+                  ElevatedButton.icon(
+                    key: const Key('btn_header_approve_sent'),
+                    onPressed: isLoading ? null : onApproveAtCounter,
+                    icon: const Icon(Icons.verified_outlined, size: 18),
+                    label: Text(
+                      isWalkInGuest
+                          ? 'Approve at Counter (Walk-in)'
+                          : 'Approve at Counter',
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(190, 48),
                       backgroundColor: AppColors.success,
                       foregroundColor: Colors.white,
                     ),

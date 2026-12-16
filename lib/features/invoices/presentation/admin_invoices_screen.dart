@@ -201,13 +201,13 @@ class _AdminInvoicesScreenState extends ConsumerState<AdminInvoicesScreen>
       roleTitle: 'Workshop Admin',
       userName: userName,
       userSubtitle: 'Finance & Operations',
-      currentIndex: 9,
+      currentIndex: 10,
       navItems: RoleNavigation.adminNavItems,
       onNavIndexChanged: (index) => RoleNavigation.navigate(
         context,
         RoleNavigation.adminNavItems,
         index,
-        currentIndex: 9,
+        currentIndex: 10,
       ),
       onLogout: () async {
         await ref.read(authNotifierProvider.notifier).signOut();

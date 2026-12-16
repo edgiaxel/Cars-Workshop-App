@@ -174,12 +174,14 @@ class AdminOverviewKpiStrip extends StatelessWidget {
     required this.inProgressCount,
     required this.awaitingAuthCount,
     required this.qcPendingCount,
+    this.onTapAwaitingAuth,
   });
 
   final int activeOrdersCount;
   final int inProgressCount;
   final int awaitingAuthCount;
   final int qcPendingCount;
+  final VoidCallback? onTapAwaitingAuth;
 
   @override
   Widget build(BuildContext context) {
@@ -194,10 +196,12 @@ class AdminOverviewKpiStrip extends StatelessWidget {
       int value, {
       Color? accentColor,
       Color? valueColor,
+      VoidCallback? onTap,
     }) {
       return PitCard(
         padding: const EdgeInsets.all(12),
         accentBorderLeft: accentColor,
+        onTap: onTap,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -230,6 +234,7 @@ class AdminOverviewKpiStrip extends StatelessWidget {
           awaitingAuthCount,
           accentColor: AppColors.warning,
           valueColor: AppColors.warning,
+          onTap: onTapAwaitingAuth,
         );
         final kpi4 = buildKpi(
           'QC READY',

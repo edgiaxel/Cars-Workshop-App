@@ -112,7 +112,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
       context,
       RoleNavigation.adminNavItems,
       index,
-      currentIndex: 5,
+      currentIndex: 6,
     );
   }
 
@@ -134,7 +134,7 @@ class _AdminInventoryScreenState extends ConsumerState<AdminInventoryScreen> {
       roleTitle: 'Inventory & Stock Management',
       userName: userName,
       userSubtitle: 'Workshop Director',
-      currentIndex: 5,
+      currentIndex: 6,
       onNavIndexChanged: _onNavChanged,
       navItems: RoleNavigation.adminNavItems,
       telemetryNotice:
