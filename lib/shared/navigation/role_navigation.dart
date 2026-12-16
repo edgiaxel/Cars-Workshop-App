@@ -3,10 +3,11 @@ import 'package:go_router/go_router.dart';
 import 'package:pitmate/app/router/route_paths.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
 
-/// Centralized, canonical navigation configuration for all PitMate roles.
+/// Centralized navigation menu definitions for Admin, Mechanic, and Customer roles.
 ///
-/// Ensures consistent sidebar and bottom navigation across all application screens,
-/// preventing navigation drift, missing items, or mismatched indices.
+/// To add or rename a sidebar/drawer item: edit [adminNavItems], [mechanicNavItems],
+/// or [customerNavItems]. Mobile bottom bars are capped at 4 items via
+/// [adminMobileNavItems] and [customerMobileNavItems] to avoid overflow on small screens.
 class RoleNavigation {
   const RoleNavigation._();
 

@@ -8,6 +8,8 @@ import 'app/theme/app_theme.dart';
 import 'config/app_config.dart';
 import 'features/notifications/presentation/widgets/realtime_notification_overlay.dart';
 
+/// Application entry point.
+/// Initializes Flutter bindings, enables web semantics, connects Supabase, and launches [PitMateApp].
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (kIsWeb) {
@@ -30,6 +32,8 @@ void main() async {
 }
 
 /// Root widget for PitMate.
+/// Wraps the app in Riverpod [ProviderScope], applies [AppTheme.lightTheme] / [AppTheme.darkTheme],
+/// hooks up GoRouter ([appRouter]), and mounts global realtime toast notifications.
 class PitMateApp extends StatelessWidget {
   const PitMateApp({super.key});
 

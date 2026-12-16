@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import '../../app/theme/app_colors.dart';
 import '../../app/theme/app_typography.dart';
 
-/// Vector emblem and brand typography lockup for PitMate.
+/// Brand logo widget (red speed icon + optional "PITMATE WORKSHOP OS" text).
+/// Set [compact] = true inside tight mobile app bars to show only the icon emblem.
 class PitMateLogo extends StatelessWidget {
   const PitMateLogo({
     super.key,

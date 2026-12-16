@@ -6,7 +6,7 @@ import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
 import 'pitmate_logo.dart';
 
-/// Navigation destination item for role scaffolds.
+/// Represents one navigation entry in the sidebar, mobile drawer, or bottom bar.
 class RoleNavItem {
   const RoleNavItem({
     required this.label,
@@ -25,9 +25,11 @@ class RoleNavItem {
   final String? section;
 }
 
-/// Adaptive layout scaffold for PitMate roles.
-/// - Desktop/Tablet (width >= 900px): Persistent sidebar navigation + top status bar + content area.
-/// - Mobile (width < 900px): Top header with PitMate vector emblem & user avatar + bottom nav + content.
+/// Shared outer shell for all role screens (Admin, Mechanic, Customer).
+///
+/// Automatically switches layout based on screen width ([AppSpacing.mobileBreakpoint] = 900px):
+/// - Desktop/Tablet (>= 900px): Left sidebar + top status bar + main [body].
+/// - Mobile (< 900px): Top bar + slide-out drawer (all [navItems]) + bottom bar (max 4 items).
 class ResponsiveRoleScaffold extends StatelessWidget {
   const ResponsiveRoleScaffold({
     super.key,
@@ -62,20 +64,20 @@ class ResponsiveRoleScaffold extends StatelessWidget {
   final bool? showBackButton;
   final VoidCallback? onLogout;
 
+  bool get _shouldShowBack =>
+      showBackButton == true || (showBackButton == null && onBack != null);
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= AppSpacing.mobileBreakpoint;
-        if (isDesktop) {
-          return _buildDesktopLayout(context);
-        } else {
-          return _buildMobileLayout(context);
-        }
+        return isDesktop ? _buildDesktopLayout(context) : _buildMobileLayout(context);
       },
     );
   }
 
+  /// Desktop/tablet layout: 250px persistent sidebar on the left, top bar + body on the right.
   Widget _buildDesktopLayout(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final surfaceColor = isDark ? AppColors.surfaceDark : AppColors.surfaceLight;
@@ -86,7 +88,7 @@ class ResponsiveRoleScaffold extends StatelessWidget {
       floatingActionButton: floatingActionButton,
       body: Row(
         children: [
-          // Persistent Sidebar
+          // Persistent Left Sidebar
           Container(
             width: 250,
             decoration: BoxDecoration(
@@ -96,211 +98,37 @@ class ResponsiveRoleScaffold extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Brand Header
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const PitMateLogo(),
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: AppColors.accentRed.withValues(alpha: 0.12),
-                          borderRadius: AppSpacing.roundedSmall,
-                          border: Border.all(color: AppColors.accentRed.withValues(alpha: 0.3)),
-                        ),
-                        child: Text(
-                          roleTitle.toUpperCase(),
-                          style: AppTypography.telemetrySmall(
-                            color: AppColors.accentRed,
-                            fontWeight: FontWeight.w700,
-                          ).copyWith(fontSize: 10),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                _RoleBrandHeader(roleTitle: roleTitle),
                 const Divider(height: 1, thickness: 1),
                 const SizedBox(height: 12),
-
-                // Nav Items
                 Expanded(
-                  child: ListView.builder(
-                    itemCount: navItems.length,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    itemBuilder: (context, index) {
-                      final item = navItems[index];
-                      final isSelected = index == currentIndex;
-                      final showSection = item.section != null &&
-                          (index == 0 || navItems[index - 1].section != item.section);
-
-                      final navTile = Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Material(
-                          color: isSelected
-                              ? (isDark ? AppColors.surfaceElevatedDark : AppColors.surfaceElevatedLight)
-                              : Colors.transparent,
-                          borderRadius: AppSpacing.roundedMedium,
-                          child: InkWell(
-                            borderRadius: AppSpacing.roundedMedium,
-                            onTap: () {
-                              if (onNavIndexChanged != null) {
-                                onNavIndexChanged!(index);
-                              } else if (item.path != null && index != currentIndex) {
-                                context.go(item.path!);
-                              }
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                              decoration: BoxDecoration(
-                                borderRadius: AppSpacing.roundedMedium,
-                                border: isSelected
-                                    ? const Border(
-                                        left: BorderSide(color: AppColors.accentRed, width: 3),
-                                      )
-                                    : null,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    isSelected ? (item.selectedIcon ?? item.icon) : item.icon,
-                                    size: 20,
-                                    color: isSelected
-                                        ? AppColors.accentRed
-                                        : (isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      item.label,
-                                      style: AppTypography.labelLarge(
-                                        color: isSelected
-                                            ? textColor
-                                            : (isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight),
-                                        fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                  if (item.badge != null)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                      decoration: const BoxDecoration(
-                                        color: AppColors.accentRed,
-                                        borderRadius: AppSpacing.roundedFull,
-                                      ),
-                                      child: Text(
-                                        item.badge!,
-                                        style: AppTypography.telemetrySmall(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w700,
-                                        ).copyWith(fontSize: 10),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-
-                      if (!showSection) return navTile;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: EdgeInsets.fromLTRB(12, index == 0 ? 4 : 14, 12, 6),
-                            child: Text(
-                              item.section!,
-                              style: AppTypography.telemetrySmall(
-                                color: isDark ? const Color(0xFF9AA2AC) : const Color(0xFF535961),
-                                fontWeight: FontWeight.w700,
-                              ).copyWith(fontSize: 10, letterSpacing: 1.0),
-                            ),
-                          ),
-                          navTile,
-                        ],
-                      );
-                    },
+                  child: _RoleNavList(
+                    navItems: navItems,
+                    currentIndex: currentIndex,
+                    onNavIndexChanged: onNavIndexChanged,
+                    isDark: isDark,
+                    textColor: textColor,
+                    tileVerticalPadding: 11,
+                    listPadding: const EdgeInsets.symmetric(horizontal: 12),
                   ),
                 ),
-
-                // User profile card in sidebar bottom
                 const Divider(height: 1, thickness: 1),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Tooltip(
-                          message: 'View Profile',
-                          child: InkWell(
-                            key: const Key('desktop_scaffold_avatar_button'),
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () => context.go(RoutePaths.profile),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Row(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 18,
-                                    backgroundColor: AppColors.accentRed,
-                                    child: Text(
-                                      userName.isNotEmpty ? userName[0].toUpperCase() : 'U',
-                                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          userName,
-                                          style: AppTypography.labelLarge(
-                                            color: textColor,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        Text(
-                                          userSubtitle,
-                                          style: AppTypography.bodySmall(
-                                            color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (onLogout != null)
-                        IconButton(
-                          key: const Key('scaffold_logout_button'),
-                          icon: const Icon(Icons.logout, size: 18),
-                          tooltip: 'Sign Out',
-                          onPressed: onLogout,
-                          color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                        ),
-                    ],
-                  ),
+                _RoleUserFooter(
+                  userName: userName,
+                  userSubtitle: userSubtitle,
+                  isDark: isDark,
+                  textColor: textColor,
+                  onLogout: onLogout,
+                  interactiveProfile: true,
                 ),
               ],
             ),
           ),
 
-          // Main Content View with Top Telemetry Status Bar
+          // Right Side: Top Telemetry Bar + Active Screen Body
           Expanded(
             child: Column(
               children: [
-                // Top Status Bar
                 Container(
                   height: 56,
                   padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -310,7 +138,7 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      if (showBackButton == true || (showBackButton == null && onBack != null)) ...[
+                      if (_shouldShowBack) ...[
                         IconButton(
                           key: const Key('scaffold_back_button'),
                           icon: const Icon(Icons.arrow_back, size: 20),
@@ -328,33 +156,10 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                       ),
                       if (telemetryNotice != null) ...[
                         const SizedBox(width: 16),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: isDark ? AppColors.surfaceElevatedDark : AppColors.surfaceElevatedLight,
-                            borderRadius: AppSpacing.roundedSmall,
-                            border: Border.all(color: borderColor),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: const BoxDecoration(
-                                  color: AppColors.success,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                telemetryNotice!,
-                                style: AppTypography.telemetrySmall(
-                                  color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                                ),
-                              ),
-                            ],
-                          ),
+                        _TelemetryPill(
+                          notice: telemetryNotice!,
+                          isDark: isDark,
+                          borderColor: borderColor,
                         ),
                       ],
                       const Spacer(),
@@ -362,8 +167,6 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                     ],
                   ),
                 ),
-
-                // Content
                 Expanded(child: body),
               ],
             ),
@@ -373,11 +176,15 @@ class ResponsiveRoleScaffold extends StatelessWidget {
     );
   }
 
+  /// Picks at most 4 items for the mobile bottom navigation bar.
+  /// Full navigation remains accessible inside the slide-out drawer.
   List<RoleNavItem> _getEffectiveMobileNavItems() {
     if (mobileNavItems != null && mobileNavItems!.isNotEmpty) {
       return mobileNavItems!;
     }
     if (navItems.length <= 4) return navItems;
+
+    // Pick key items for Admin (when full 14-item list is passed without mobileNavItems).
     final floorItem = navItems.where((it) => it.path == RoutePaths.adminWorkshopFloor).firstOrNull;
     if (floorItem != null) {
       final overview = navItems.where((it) => it.path == RoutePaths.admin).firstOrNull;
@@ -386,6 +193,8 @@ class ResponsiveRoleScaffold extends StatelessWidget {
       final candidates = [overview, floorItem, bookings, invoices].whereType<RoleNavItem>().toList();
       if (candidates.length == 4) return candidates;
     }
+
+    // Pick key items for Customer.
     final garageItem = navItems.where((it) => it.path == RoutePaths.customerGarage).firstOrNull;
     if (garageItem != null) {
       final book = navItems.where((it) => it.path == RoutePaths.bookService).firstOrNull;
@@ -394,21 +203,59 @@ class ResponsiveRoleScaffold extends StatelessWidget {
       final candidates = [garageItem, book, tracking, invoices].whereType<RoleNavItem>().toList();
       if (candidates.length == 4) return candidates;
     }
+
     return navItems.take(4).toList();
   }
 
+  /// Mobile layout: compact top app bar, drawer with all items, and <= 4 bottom tabs.
   Widget _buildMobileLayout(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final surfaceColor = isDark ? AppColors.surfaceDark : AppColors.surfaceLight;
     final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
     final textColor = isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
     final effectiveItems = _getEffectiveMobileNavItems();
-    final currentItem = (currentIndex >= 0 && currentIndex < navItems.length) ? navItems[currentIndex] : null;
-    final activeMobileIndex = currentItem != null ? effectiveItems.indexWhere((it) => it.path == currentItem.path) : -1;
+    final currentItem =
+        (currentIndex >= 0 && currentIndex < navItems.length) ? navItems[currentIndex] : null;
+    final activeMobileIndex =
+        currentItem != null ? effectiveItems.indexWhere((it) => it.path == currentItem.path) : -1;
 
     return Scaffold(
       floatingActionButton: floatingActionButton,
-      drawer: navItems.isEmpty ? null : _buildMobileDrawer(context, isDark, surfaceColor, borderColor, textColor),
+      drawer: navItems.isEmpty
+          ? null
+          : Drawer(
+              backgroundColor: surfaceColor,
+              child: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _RoleBrandHeader(roleTitle: roleTitle),
+                    const Divider(height: 1, thickness: 1),
+                    Expanded(
+                      child: _RoleNavList(
+                        navItems: navItems,
+                        currentIndex: currentIndex,
+                        onNavIndexChanged: onNavIndexChanged,
+                        isDark: isDark,
+                        textColor: textColor,
+                        tileVerticalPadding: 12,
+                        listPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        closeDrawerOnTap: true,
+                      ),
+                    ),
+                    const Divider(height: 1, thickness: 1),
+                    _RoleUserFooter(
+                      userName: userName,
+                      userSubtitle: userSubtitle,
+                      isDark: isDark,
+                      textColor: textColor,
+                      onLogout: onLogout,
+                      interactiveProfile: false,
+                    ),
+                  ],
+                ),
+              ),
+            ),
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(56.0),
         child: Container(
@@ -422,7 +269,7 @@ class ResponsiveRoleScaffold extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16.0),
               child: Row(
                 children: [
-                  if (showBackButton == true || (showBackButton == null && onBack != null)) ...[
+                  if (_shouldShowBack) ...[
                     IconButton(
                       key: const Key('mobile_scaffold_back_button'),
                       icon: const Icon(Icons.arrow_back, size: 20),
@@ -444,11 +291,7 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                     ],
                     const PitMateLogo(compact: true),
                     const SizedBox(width: 10),
-                    Container(
-                      height: 16,
-                      width: 1,
-                      color: borderColor,
-                    ),
+                    Container(height: 16, width: 1, color: borderColor),
                     const SizedBox(width: 10),
                   ],
                   Expanded(
@@ -462,14 +305,13 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                     ),
                   ),
                   ...?actions,
-                  if (onLogout != null) ...[
+                  if (onLogout != null)
                     IconButton(
                       key: const Key('mobile_scaffold_logout_button'),
                       icon: const Icon(Icons.logout, size: 20),
                       tooltip: 'Sign Out',
                       onPressed: onLogout,
                     ),
-                  ],
                   const SizedBox(width: 4),
                   Tooltip(
                     message: 'View Profile',
@@ -482,7 +324,11 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                         backgroundColor: AppColors.racingRed,
                         child: Text(
                           userName.isNotEmpty ? userName[0].toUpperCase() : 'U',
-                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ),
@@ -519,15 +365,10 @@ class ResponsiveRoleScaffold extends StatelessWidget {
                 selectedItemColor: activeMobileIndex >= 0
                     ? AppColors.racingRed
                     : (isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight),
-                unselectedItemColor: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                selectedLabelStyle: const TextStyle(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 11,
-                ),
-                unselectedLabelStyle: const TextStyle(
-                  fontWeight: FontWeight.w500,
-                  fontSize: 10.5,
-                ),
+                unselectedItemColor:
+                    isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+                selectedLabelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 11),
+                unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.w500, fontSize: 10.5),
                 elevation: 8,
                 items: effectiveItems.map((item) {
                   return BottomNavigationBarItem(
@@ -546,195 +387,300 @@ class ResponsiveRoleScaffold extends StatelessWidget {
             ),
     );
   }
+}
 
-  Widget _buildMobileDrawer(
-    BuildContext context,
-    bool isDark,
-    Color surfaceColor,
-    Color borderColor,
-    Color textColor,
-  ) {
-    return Drawer(
-      backgroundColor: surfaceColor,
-      child: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+/// Top brand header shared by the desktop sidebar and mobile slide-out drawer.
+class _RoleBrandHeader extends StatelessWidget {
+  const _RoleBrandHeader({required this.roleTitle});
+
+  final String roleTitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const PitMateLogo(),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: AppColors.accentRed.withValues(alpha: 0.12),
+              borderRadius: AppSpacing.roundedSmall,
+              border: Border.all(color: AppColors.accentRed.withValues(alpha: 0.3)),
+            ),
+            child: Text(
+              roleTitle.toUpperCase(),
+              style: AppTypography.telemetrySmall(
+                color: AppColors.accentRed,
+                fontWeight: FontWeight.w700,
+              ).copyWith(fontSize: 10),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Scrollable navigation list shared by the desktop sidebar and mobile drawer.
+class _RoleNavList extends StatelessWidget {
+  const _RoleNavList({
+    required this.navItems,
+    required this.currentIndex,
+    required this.onNavIndexChanged,
+    required this.isDark,
+    required this.textColor,
+    required this.tileVerticalPadding,
+    required this.listPadding,
+    this.closeDrawerOnTap = false,
+  });
+
+  final List<RoleNavItem> navItems;
+  final int currentIndex;
+  final ValueChanged<int>? onNavIndexChanged;
+  final bool isDark;
+  final Color textColor;
+  final double tileVerticalPadding;
+  final EdgeInsetsGeometry listPadding;
+  final bool closeDrawerOnTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final secondaryText = isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
+
+    return ListView.builder(
+      itemCount: navItems.length,
+      padding: listPadding,
+      itemBuilder: (context, index) {
+        final item = navItems[index];
+        final isSelected = index == currentIndex;
+        final showSection =
+            item.section != null && (index == 0 || navItems[index - 1].section != item.section);
+
+        final navTile = Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Material(
+            color: isSelected
+                ? (isDark ? AppColors.surfaceElevatedDark : AppColors.surfaceElevatedLight)
+                : Colors.transparent,
+            borderRadius: AppSpacing.roundedMedium,
+            child: InkWell(
+              borderRadius: AppSpacing.roundedMedium,
+              onTap: () {
+                if (closeDrawerOnTap) {
+                  Navigator.of(context).pop();
+                }
+                if (onNavIndexChanged != null) {
+                  onNavIndexChanged!(index);
+                } else if (item.path != null && index != currentIndex) {
+                  context.go(item.path!);
+                }
+              },
+              child: Container(
+                padding: EdgeInsets.symmetric(horizontal: 14, vertical: tileVerticalPadding),
+                decoration: BoxDecoration(
+                  borderRadius: AppSpacing.roundedMedium,
+                  border: isSelected
+                      ? const Border(
+                          left: BorderSide(color: AppColors.accentRed, width: 3),
+                        )
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      isSelected ? (item.selectedIcon ?? item.icon) : item.icon,
+                      size: 20,
+                      color: isSelected ? AppColors.accentRed : secondaryText,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        item.label,
+                        style: AppTypography.labelLarge(
+                          color: isSelected ? textColor : secondaryText,
+                          fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (item.badge != null)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: const BoxDecoration(
+                          color: AppColors.accentRed,
+                          borderRadius: AppSpacing.roundedFull,
+                        ),
+                        child: Text(
+                          item.badge!,
+                          style: AppTypography.telemetrySmall(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w700,
+                          ).copyWith(fontSize: 10),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        if (!showSection) return navTile;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const PitMateLogo(),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: AppColors.accentRed.withValues(alpha: 0.12),
-                      borderRadius: AppSpacing.roundedSmall,
-                      border: Border.all(color: AppColors.accentRed.withValues(alpha: 0.3)),
-                    ),
-                    child: Text(
-                      roleTitle.toUpperCase(),
-                      style: AppTypography.telemetrySmall(
-                        color: AppColors.accentRed,
-                        fontWeight: FontWeight.w700,
-                      ).copyWith(fontSize: 10),
-                    ),
-                  ),
-                ],
+              padding: EdgeInsets.fromLTRB(12, index == 0 ? 4 : 14, 12, 6),
+              child: Text(
+                item.section!,
+                style: AppTypography.telemetrySmall(
+                  color: isDark ? const Color(0xFF9AA2AC) : const Color(0xFF535961),
+                  fontWeight: FontWeight.w700,
+                ).copyWith(fontSize: 10, letterSpacing: 1.0),
               ),
             ),
-            const Divider(height: 1, thickness: 1),
-            Expanded(
-              child: ListView.builder(
-                itemCount: navItems.length,
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                itemBuilder: (context, index) {
-                  final item = navItems[index];
-                  final isSelected = index == currentIndex;
-                  final showSection = item.section != null &&
-                      (index == 0 || navItems[index - 1].section != item.section);
-
-                  final navTile = Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Material(
-                      color: isSelected
-                          ? (isDark ? AppColors.surfaceElevatedDark : AppColors.surfaceElevatedLight)
-                          : Colors.transparent,
-                      borderRadius: AppSpacing.roundedMedium,
-                      child: InkWell(
-                        borderRadius: AppSpacing.roundedMedium,
-                        onTap: () {
-                          Navigator.of(context).pop();
-                          if (onNavIndexChanged != null) {
-                            onNavIndexChanged!(index);
-                          } else if (item.path != null && index != currentIndex) {
-                            context.go(item.path!);
-                          }
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                          decoration: BoxDecoration(
-                            borderRadius: AppSpacing.roundedMedium,
-                            border: isSelected
-                                ? const Border(
-                                    left: BorderSide(color: AppColors.accentRed, width: 3),
-                                  )
-                                : null,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                isSelected ? (item.selectedIcon ?? item.icon) : item.icon,
-                                size: 20,
-                                color: isSelected
-                                    ? AppColors.accentRed
-                                    : (isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  item.label,
-                                  style: AppTypography.labelLarge(
-                                    color: isSelected
-                                        ? textColor
-                                        : (isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight),
-                                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                              if (item.badge != null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.accentRed,
-                                    borderRadius: AppSpacing.roundedFull,
-                                  ),
-                                  child: Text(
-                                    item.badge!,
-                                    style: AppTypography.telemetrySmall(
-                                      color: Colors.white,
-                                      fontWeight: FontWeight.w700,
-                                    ).copyWith(fontSize: 10),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-
-                  if (!showSection) return navTile;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(12, index == 0 ? 4 : 14, 12, 6),
-                        child: Text(
-                          item.section!,
-                          style: AppTypography.telemetrySmall(
-                            color: isDark ? const Color(0xFF9AA2AC) : const Color(0xFF535961),
-                            fontWeight: FontWeight.w700,
-                          ).copyWith(fontSize: 10, letterSpacing: 1.0),
-                        ),
-                      ),
-                      navTile,
-                    ],
-                  );
-                },
-              ),
-            ),
-            const Divider(height: 1, thickness: 1),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: AppColors.accentRed,
-                    child: Text(
-                      userName.isNotEmpty ? userName[0].toUpperCase() : 'U',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          userName,
-                          style: AppTypography.labelLarge(
-                            color: textColor,
-                            fontWeight: FontWeight.w700,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          userSubtitle,
-                          style: AppTypography.bodySmall(
-                            color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (onLogout != null)
-                    IconButton(
-                      icon: const Icon(Icons.logout, size: 18),
-                      tooltip: 'Sign Out',
-                      onPressed: onLogout,
-                      color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
-                    ),
-                ],
-              ),
-            ),
+            navTile,
           ],
+        );
+      },
+    );
+  }
+}
+
+/// Bottom user identity & sign-out footer shared by the desktop sidebar and mobile drawer.
+class _RoleUserFooter extends StatelessWidget {
+  const _RoleUserFooter({
+    required this.userName,
+    required this.userSubtitle,
+    required this.isDark,
+    required this.textColor,
+    required this.onLogout,
+    required this.interactiveProfile,
+  });
+
+  final String userName;
+  final String userSubtitle;
+  final bool isDark;
+  final Color textColor;
+  final VoidCallback? onLogout;
+  final bool interactiveProfile;
+
+  @override
+  Widget build(BuildContext context) {
+    final userIdentity = Row(
+      children: [
+        CircleAvatar(
+          radius: 18,
+          backgroundColor: AppColors.accentRed,
+          child: Text(
+            userName.isNotEmpty ? userName[0].toUpperCase() : 'U',
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+          ),
         ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                userName,
+                style: AppTypography.labelLarge(
+                  color: textColor,
+                  fontWeight: FontWeight.w700,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text(
+                userSubtitle,
+                style: AppTypography.bodySmall(
+                  color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        children: [
+          Expanded(
+            child: interactiveProfile
+                ? Tooltip(
+                    message: 'View Profile',
+                    child: InkWell(
+                      key: const Key('desktop_scaffold_avatar_button'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => context.go(RoutePaths.profile),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: userIdentity,
+                      ),
+                    ),
+                  )
+                : userIdentity,
+          ),
+          if (onLogout != null)
+            IconButton(
+              key: interactiveProfile ? const Key('scaffold_logout_button') : null,
+              icon: const Icon(Icons.logout, size: 18),
+              tooltip: 'Sign Out',
+              onPressed: onLogout,
+              color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Live status indicator pill shown in the desktop top bar when [telemetryNotice] is set.
+class _TelemetryPill extends StatelessWidget {
+  const _TelemetryPill({
+    required this.notice,
+    required this.isDark,
+    required this.borderColor,
+  });
+
+  final String notice;
+  final bool isDark;
+  final Color borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: isDark ? AppColors.surfaceElevatedDark : AppColors.surfaceElevatedLight,
+        borderRadius: AppSpacing.roundedSmall,
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: const BoxDecoration(
+              color: AppColors.success,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            notice,
+            style: AppTypography.telemetrySmall(
+              color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+            ),
+          ),
+        ],
       ),
     );
   }

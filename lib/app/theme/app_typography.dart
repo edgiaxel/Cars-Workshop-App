@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Typography definitions for PitMate:
-/// - Headers: Barlow Condensed or Space Grotesk
-/// - Body: Inter
-/// - Telemetry/Monospace: JetBrains Mono
+/// Central text style definitions for PitMate.
+///
+/// Three font roles are used across the app:
+/// - Headings: Barlow Condensed (or Space Grotesk) for screen & card titles.
+/// - Body & Labels: Inter for readable descriptions, forms, and buttons.
+/// - Telemetry / Monospace: JetBrains Mono for license plates, IDs, prices, and badges.
 class AppTypography {
   const AppTypography._();
 
-  // Headers (Barlow Condensed / Space Grotesk)
+  // Display & section headers (Barlow Condensed)
   static TextStyle displayLarge({Color? color}) => GoogleFonts.barlowCondensed(
         fontSize: 44,
         fontWeight: FontWeight.w700,
@@ -49,7 +51,7 @@ class AppTypography {
         color: color,
       );
 
-  // Alternative header: Space Grotesk
+  // Alternative geometric header (Space Grotesk)
   static TextStyle spaceGroteskHeader({
     double fontSize = 20,
     FontWeight fontWeight = FontWeight.w600,
@@ -61,7 +63,7 @@ class AppTypography {
         color: color,
       );
 
-  // Body text (Inter)
+  // Body paragraphs and list descriptions (Inter)
   static TextStyle bodyLarge({Color? color, FontWeight fontWeight = FontWeight.w400}) =>
       GoogleFonts.inter(
         fontSize: 16,
@@ -86,7 +88,7 @@ class AppTypography {
         color: color,
       );
 
-  // Labels & UI controls (Inter)
+  // UI labels, tabs, and button captions (Inter)
   static TextStyle labelLarge({Color? color, FontWeight fontWeight = FontWeight.w600}) =>
       GoogleFonts.inter(
         fontSize: 14,
@@ -111,7 +113,7 @@ class AppTypography {
         color: color,
       );
 
-  // Telemetry & Diagnostic strings (JetBrains Mono)
+  // Monospace styles for license plates, order numbers, metrics, and StatusBadge (JetBrains Mono)
   static TextStyle telemetryLarge({Color? color, FontWeight fontWeight = FontWeight.w600}) =>
       GoogleFonts.jetBrainsMono(
         fontSize: 16,

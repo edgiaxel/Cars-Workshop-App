@@ -3,6 +3,8 @@ import '../../app/theme/app_colors.dart';
 import '../../app/theme/app_spacing.dart';
 import '../../app/theme/app_typography.dart';
 
+/// Available color presets for [StatusBadge].
+/// Add a new enum value here + a case in [_resolveColor] if a new status style is needed.
 enum StatusBadgeType {
   success,
   warning,
@@ -13,7 +15,11 @@ enum StatusBadgeType {
   neutral,
 }
 
-/// Semantic motorsport status badge with 15% tint background and 1px crisp outline.
+/// Pill-shaped status label with a tinted background and 1px outline.
+///
+/// Use named constructors for quick creation:
+/// `StatusBadge.success('DONE')`, `StatusBadge.warning('PENDING')`, etc.
+/// Pass [color] directly to override the preset color for one-off badges.
 class StatusBadge extends StatelessWidget {
   const StatusBadge({
     super.key,

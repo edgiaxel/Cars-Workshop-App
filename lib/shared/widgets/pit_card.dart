@@ -2,8 +2,14 @@ import 'package:flutter/material.dart';
 import '../../app/theme/app_colors.dart';
 import '../../app/theme/app_spacing.dart';
 
-/// Motorsport-styled card container with 1px precision border,
-/// customizable padding, optional accent stripes (left/top), and subtle surface tone.
+/// Standard card container used across every PitMate screen.
+///
+/// Automatically picks Light/Dark surface and border colors from [AppColors].
+/// Optional parameters let you customize a single card without changing the theme:
+/// - [padding]: inner spacing (defaults to 16px via [AppSpacing.p16]).
+/// - [color] / [borderColor] / [borderRadius]: override card background, border, or corners.
+/// - [accentBorderTop] / [accentBorderLeft]: adds a colored highlight stripe on top (4px) or left (3.5px).
+/// - [onTap]: makes the whole card clickable with an InkWell ripple.
 class PitCard extends StatelessWidget {
   const PitCard({
     super.key,
@@ -37,83 +43,61 @@ class PitCard extends StatelessWidget {
     final effectiveBorder = borderColor ?? (isDark ? AppColors.borderDark : AppColors.borderLight);
     final effectiveRadius = borderRadius ?? AppSpacing.roundedCard;
 
-    Widget cardBody;
+    final hasAccent = accentBorderTop != null || accentBorderLeft != null;
 
-    if (accentBorderTop != null) {
-      cardBody = ClipRRect(
-        borderRadius: effectiveRadius,
-        child: Container(
-          decoration: BoxDecoration(
-            color: effectiveBg,
-            borderRadius: effectiveRadius,
-            border: Border.all(color: effectiveBorder, width: 1.0),
-          ),
-          child: Stack(
+    // Build inner content, overlaying an optional top or left colored stripe.
+    Widget content = hasAccent
+        ? Stack(
             children: [
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: 4.0,
-                child: Container(color: accentBorderTop),
-              ),
+              if (accentBorderTop != null)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 4.0,
+                  child: Container(color: accentBorderTop),
+                )
+              else if (accentBorderLeft != null)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  bottom: 0,
+                  width: 3.5,
+                  child: Container(color: accentBorderLeft),
+                ),
               Padding(
                 padding: padding ?? AppSpacing.p16,
                 child: child,
               ),
             ],
-          ),
-        ),
-      );
-    } else if (accentBorderLeft != null) {
+          )
+        : (padding != null ? Padding(padding: padding!, child: child) : child);
+
+    Widget cardBody = Container(
+      decoration: BoxDecoration(
+        color: effectiveBg,
+        borderRadius: effectiveRadius,
+        border: Border.all(color: effectiveBorder, width: 1.0),
+      ),
+      child: content,
+    );
+
+    // Clip to rounded corners when an accent stripe sits at the edge.
+    if (hasAccent) {
       cardBody = ClipRRect(
         borderRadius: effectiveRadius,
-        child: Container(
-          decoration: BoxDecoration(
-            color: effectiveBg,
-            borderRadius: effectiveRadius,
-            border: Border.all(color: effectiveBorder, width: 1.0),
-          ),
-          child: Stack(
-            children: [
-              Positioned(
-                top: 0,
-                left: 0,
-                bottom: 0,
-                width: 3.5,
-                child: Container(color: accentBorderLeft),
-              ),
-              Padding(
-                padding: padding ?? AppSpacing.p16,
-                child: child,
-              ),
-            ],
-          ),
-        ),
-      );
-    } else {
-      cardBody = Container(
-        padding: padding,
-        decoration: BoxDecoration(
-          color: effectiveBg,
-          borderRadius: effectiveRadius,
-          border: Border.all(color: effectiveBorder, width: 1.0),
-        ),
-        child: child,
+        child: cardBody,
       );
     }
 
     if (onTap != null) {
-      return Padding(
-        padding: margin ?? EdgeInsets.zero,
-        child: Material(
-          color: Colors.transparent,
+      cardBody = Material(
+        color: Colors.transparent,
+        borderRadius: effectiveRadius,
+        child: InkWell(
+          onTap: onTap,
           borderRadius: effectiveRadius,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: effectiveRadius,
-            child: cardBody,
-          ),
+          child: cardBody,
         ),
       );
     }
