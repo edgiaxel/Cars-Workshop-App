@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pitmate/app/router/route_paths.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
-import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
-import 'package:pitmate/core/utils/currency_formatter.dart';
+import 'package:pitmate/features/admin/presentation/widgets/admin_inspection_review_cards.dart';
+import 'package:pitmate/features/admin/presentation/widgets/admin_inspection_review_dialogs.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
 import 'package:pitmate/features/inspections/data/models/inspection_finding_model.dart';
@@ -17,14 +16,18 @@ import 'package:pitmate/features/notifications/presentation/providers/notificati
 import 'package:pitmate/features/notifications/presentation/widgets/notification_bell_button.dart';
 import 'package:pitmate/features/service_operations/data/repositories/service_operations_repository.dart';
 import 'package:pitmate/features/service_templates/data/service_template_repository.dart';
-import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
 import 'package:pitmate/shared/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// Admin Inspection & Diagnostic Review Screen (UI-A08).
+/// Admin Inspection & Diagnostic Review Screen.
+///
+/// Data flow: `_loadReviewData` loads the selected service order's inspection,
+/// findings, mid-repair additional findings, active mechanics, and primary
+/// estimate lock status, then coordinates UI cards and dialogs from
+/// `admin_inspection_review_cards.dart` and `admin_inspection_review_dialogs.dart`.
 class AdminInspectionReviewScreen extends ConsumerStatefulWidget {
   const AdminInspectionReviewScreen({
     super.key,
@@ -116,8 +119,8 @@ class _AdminInspectionReviewScreenState
   void initState() {
     super.initState();
     _repository = widget.repository ?? ref.read(inspectionRepositoryProvider);
-    _templateRepository =
-        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
+    _templateRepository = widget.templateRepository ??
+        ref.read(serviceTemplateRepositoryProvider);
     if (widget.initialAdditionalFindings != null) {
       _additionalFindings = widget.initialAdditionalFindings!
           .map((e) => Map<String, dynamic>.from(e))
@@ -154,11 +157,7 @@ class _AdminInspectionReviewScreenState
     bool silent = false,
   }) async {
     if (!_hasSupabaseOrInjectedRepo) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
+      if (mounted) setState(() => _isLoading = false);
       return;
     }
 
@@ -363,9 +362,7 @@ class _AdminInspectionReviewScreenState
         _additionalFindings = (addRows as List)
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
-      } catch (_) {
-        // Preserve existing state or leave empty when additional findings table is inaccessible.
-      }
+      } catch (_) {}
     }
 
     if (widget.initialMechanics == null && _mechanics.isEmpty) {
@@ -417,7 +414,8 @@ class _AdminInspectionReviewScreenState
   String _resolveWorkflowBadgeLabel() {
     final insp = _inspection;
     final tel = _telemetry;
-    final rawName = (insp?.templateName ?? tel?.serviceTemplateName ?? '').trim();
+    final rawName =
+        (insp?.templateName ?? tel?.serviceTemplateName ?? '').trim();
     final checkCount = insp?.checklistSchema?.length;
     final baseName = rawName.isNotEmpty
         ? rawName
@@ -438,12 +436,13 @@ class _AdminInspectionReviewScreenState
 
     final updated = await showDialog<InspectionModel>(
       context: context,
-      builder: (ctx) => _EditChecklistScopeDialog(
+      builder: (_) => EditChecklistScopeDialog(
         inspection: inspection,
         orderNumber: _telemetry?.orderNumber ?? inspection.serviceOrderId,
         inspectionRepository: _repository,
         templateRepository: _templateRepository,
-        initialScopeName: _telemetry?.serviceTemplateName ?? inspection.templateName,
+        initialScopeName:
+            _telemetry?.serviceTemplateName ?? inspection.templateName,
       ),
     );
 
@@ -535,7 +534,7 @@ class _AdminInspectionReviewScreenState
     if (!mounted) return;
     final selectedMechanicId = await showDialog<String>(
       context: context,
-      builder: (ctx) => _AssignInspectionMechanicDialog(
+      builder: (_) => AssignInspectionMechanicDialog(
         orderNumber: _telemetry?.orderNumber ?? inspection.serviceOrderId,
         currentMechanicId: inspection.mechanicId,
         mechanics: _mechanics,
@@ -740,9 +739,7 @@ class _AdminInspectionReviewScreenState
       try {
         final loadedMechanics = await _fetchActiveMechanics(client);
         if (mounted) {
-          setState(() {
-            _mechanics = loadedMechanics;
-          });
+          setState(() => _mechanics = loadedMechanics);
         }
       } catch (_) {}
     }
@@ -750,7 +747,7 @@ class _AdminInspectionReviewScreenState
     if (!mounted) return;
     final assigned = await showDialog<bool>(
       context: context,
-      builder: (ctx) => _AssignAdditionalInspectionDialog(
+      builder: (_) => AssignAdditionalInspectionDialog(
         orderNumber: _telemetry?.orderNumber ?? orderId,
         mechanics: _mechanics,
         onAssign: (mechanicId, notes) async {
@@ -823,63 +820,62 @@ class _AdminInspectionReviewScreenState
         .where((id) => id.isNotEmpty)
         .toList();
 
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => _SupplementaryEstimateDialog(
-        orderNumber: _telemetry?.orderNumber ?? orderId,
-        additionalFindings: findingsForDialog,
-        taxPercent: _taxPercent,
-        onSubmit: ({
-          required List<Map<String, dynamic>> items,
-          required int subtotalCents,
-          required int taxCents,
-          required int totalCents,
-          required String? notes,
-        }) async {
-          if (widget.onCreateSupplementaryEstimateOverride != null) {
-            await widget.onCreateSupplementaryEstimateOverride!(
-              serviceOrderId: orderId,
-              items: items,
-              taxPercent: _taxPercent,
-              notes: notes,
-            );
-            return;
-          }
-          final supabase = _tryGetClient();
-          if (supabase == null) {
-            throw StateError('Supabase client is not initialized.');
-          }
-          final revRows = await supabase
-              .from('estimates')
-              .select('revision_number')
-              .eq('service_order_id', orderId)
-              .order('revision_number', ascending: false)
-              .limit(1);
-          final maxRev = revRows.isNotEmpty
-              ? (revRows.first['revision_number'] as num?)?.toInt() ?? 0
-              : 0;
+    var approvedAtCounter = false;
 
-          final createdEst = await supabase
-              .from('estimates')
-              .insert({
-                'service_order_id': orderId,
-                'inspection_id': _inspection?.id,
-                'revision_number': maxRev + 1,
-                'status': 'draft',
-                'is_supplementary': true,
-                'tax_percent': _taxPercent,
-                'subtotal_cents': subtotalCents,
-                'tax_cents': taxCents,
-                'discount_cents': 0,
-                'total_cents': totalCents,
-                'notes': notes?.isNotEmpty == true ? notes : null,
-                'created_by': supabase.auth.currentUser?.id,
-              })
-              .select()
-              .single();
+    Future<void> persistSupplementary({
+      required List<Map<String, dynamic>> items,
+      required int subtotalCents,
+      required int taxCents,
+      required int totalCents,
+      required String? notes,
+      required bool authorizeNow,
+    }) async {
+      if (widget.onCreateSupplementaryEstimateOverride != null) {
+        await widget.onCreateSupplementaryEstimateOverride!(
+          serviceOrderId: orderId,
+          items: items,
+          taxPercent: _taxPercent,
+          notes: notes,
+        );
+        return;
+      }
+      final supabase = _tryGetClient();
+      if (supabase == null) {
+        throw StateError('Supabase client is not initialized.');
+      }
+      final revRows = await supabase
+          .from('estimates')
+          .select('revision_number')
+          .eq('service_order_id', orderId)
+          .order('revision_number', ascending: false)
+          .limit(1);
+      final maxRev = revRows.isNotEmpty
+          ? (revRows.first['revision_number'] as num?)?.toInt() ?? 0
+          : 0;
 
-          final estId = createdEst['id'] as String;
-          await supabase.from('estimate_items').insert(
+      final createdEst = await supabase
+          .from('estimates')
+          .insert({
+            'service_order_id': orderId,
+            'inspection_id': _inspection?.id,
+            'revision_number': maxRev + 1,
+            'status': 'draft',
+            'is_supplementary': true,
+            'tax_percent': _taxPercent,
+            'subtotal_cents': subtotalCents,
+            'tax_cents': taxCents,
+            'discount_cents': 0,
+            'total_cents': totalCents,
+            'notes': notes?.isNotEmpty == true ? notes : null,
+            'created_by': supabase.auth.currentUser?.id,
+          })
+          .select()
+          .single();
+
+      final estId = createdEst['id'] as String;
+      final insertedItems = await supabase
+          .from('estimate_items')
+          .insert(
             items
                 .map(
                   (item) => {
@@ -894,13 +890,71 @@ class _AdminInspectionReviewScreenState
                   },
                 )
                 .toList(),
-          );
+          )
+          .select('id');
 
-          await supabase.rpc(
-            'publish_estimate_to_customer',
-            params: {'p_estimate_id': estId},
-          );
-        },
+      await supabase.rpc(
+        'publish_estimate_to_customer',
+        params: {'p_estimate_id': estId},
+      );
+
+      if (authorizeNow) {
+        approvedAtCounter = true;
+        final itemIds = (insertedItems as List)
+            .map((r) => (r as Map<String, dynamic>)['id'] as String?)
+            .whereType<String>()
+            .toList();
+        await supabase.rpc(
+          'authorize_estimate_items',
+          params: {
+            'p_estimate_id': estId,
+            'p_approved_item_ids': itemIds,
+            'p_rejected_item_ids': <String>[],
+            'p_notes': notes?.isNotEmpty == true
+                ? notes
+                : 'Supplementary estimate approved at admin counter',
+            'p_preferred_payment_method': null,
+          },
+        );
+      }
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => SupplementaryEstimateDialog(
+        orderNumber: _telemetry?.orderNumber ?? orderId,
+        additionalFindings: findingsForDialog,
+        taxPercent: _taxPercent,
+        onSubmit: ({
+          required List<Map<String, dynamic>> items,
+          required int subtotalCents,
+          required int taxCents,
+          required int totalCents,
+          required String? notes,
+        }) =>
+            persistSupplementary(
+          items: items,
+          subtotalCents: subtotalCents,
+          taxCents: taxCents,
+          totalCents: totalCents,
+          notes: notes,
+          authorizeNow: false,
+        ),
+        onApproveAtCounter: ({
+          required List<Map<String, dynamic>> items,
+          required int subtotalCents,
+          required int taxCents,
+          required int totalCents,
+          required String? notes,
+        }) =>
+            persistSupplementary(
+          items: items,
+          subtotalCents: subtotalCents,
+          taxCents: taxCents,
+          totalCents: totalCents,
+          notes: notes,
+          authorizeNow: true,
+        ),
       ),
     );
 
@@ -929,8 +983,12 @@ class _AdminInspectionReviewScreenState
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Supplementary estimate published to customer.'),
+        SnackBar(
+          content: Text(
+            approvedAtCounter
+                ? 'Supplementary estimate approved at Admin Counter.'
+                : 'Supplementary estimate published to customer.',
+          ),
           backgroundColor: AppColors.success,
         ),
       );
@@ -941,6 +999,20 @@ class _AdminInspectionReviewScreenState
         );
       }
     }
+  }
+
+  String _buildLockExplanation() {
+    final activeEst = _activePrimaryEstimate;
+    final orderStatus = (_telemetry?.status ?? '').toLowerCase().trim();
+    if (activeEst != null) {
+      final rev = activeEst['revision_number'] ?? 1;
+      final estStatus = (activeEst['status'] as String? ?? 'sent')
+          .toUpperCase()
+          .replaceAll('_', ' ');
+      return 'A primary estimate (Revision #$rev, $estStatus) already exists for this service order. Creating a duplicate primary estimate is locked.';
+    }
+    final orderLabel = orderStatus.toUpperCase().replaceAll('_', ' ');
+    return 'Service order status is $orderLabel. Repair execution or authorization is already underway, so creating a new primary estimate is locked.';
   }
 
   @override
@@ -1012,15 +1084,11 @@ class _AdminInspectionReviewScreenState
       ],
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
-          : _buildBodyContent(isDark, textColor, secondaryTextColor),
+          : _buildBodyContent(textColor, secondaryTextColor),
     );
   }
 
-  Widget _buildBodyContent(
-    bool isDark,
-    Color textColor,
-    Color secondaryTextColor,
-  ) {
+  Widget _buildBodyContent(Color textColor, Color secondaryTextColor) {
     if (_errorMessage != null && _telemetry == null) {
       return Center(
         child: Padding(
@@ -1119,6 +1187,13 @@ class _AdminInspectionReviewScreenState
       );
     }
 
+    final activeOrderId =
+        _telemetry?.orderId ?? _selectedOrderId ?? widget.serviceOrderId;
+    final hasEstimatePendingFindings = _additionalFindings.any((f) {
+      final s = (f['status'] as String? ?? 'reported').toLowerCase().trim();
+      return s == 'reported' || s == 'reviewed';
+    });
+
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 20.0),
       child: Center(
@@ -1138,2183 +1213,121 @@ class _AdminInspectionReviewScreenState
                 const SizedBox(height: 12),
               ],
               if (_availableInspections.isNotEmpty) ...[
-                _buildInspectionSelector(isDark, textColor, secondaryTextColor),
+                AdminInspectionSelectorCard(
+                  availableInspections: _availableInspections,
+                  selectedInspectionId: _selectedInspectionId,
+                  onSelectInspection: (nextId, orderId) => _loadReviewData(
+                    overrideOrderId: orderId,
+                    overrideInspectionId: nextId,
+                  ),
+                ),
                 const SizedBox(height: 16),
               ],
-              _buildHeaderCard(isDark, textColor, secondaryTextColor),
+              AdminInspectionHeaderCard(
+                telemetry: _telemetry!,
+                inspection: _inspection,
+                workflowBadgeLabel: _resolveWorkflowBadgeLabel(),
+                inspectorName: _resolvedInspectionMechanicName,
+                canEditChecklistScope: _canEditChecklistScope,
+                canAssignInspectionMechanic: _canAssignInspectionMechanic,
+                isAssigningMechanic: _isAssigningMechanic,
+                onEditChecklistScope: _openEditChecklistScopeDialog,
+                onAssignMechanic: _openAssignInspectionMechanicDialog,
+              ),
               const SizedBox(height: 16),
-              _buildSummaryCounters(isDark, textColor),
+              AdminInspectionSummaryCounters(
+                totalCount: _findings.length,
+                criticalCount: _criticalCount,
+                fairCount: _fairCount,
+                goodCount: _goodCount,
+              ),
               const SizedBox(height: 16),
               if (_inspection?.summary != null &&
                   _inspection!.summary!.isNotEmpty) ...[
-                _buildMasterSummaryCard(isDark, textColor, secondaryTextColor),
+                PitCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.assignment_outlined,
+                            size: 20,
+                            color: AppColors.accentRed,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'TECHNICIAN MASTER SUMMARY',
+                              style: AppTypography.labelLarge(
+                                color: textColor,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _inspection!.summary!,
+                        style: AppTypography.bodyMedium(
+                          color: textColor,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 16),
               ],
-              _buildAdditionalFindingsSection(
-                isDark,
-                textColor,
-                secondaryTextColor,
+              AdminAdditionalFindingsReviewSection(
+                additionalFindings: _additionalFindings,
+                updatingFindingIds: _updatingFindingIds,
+                activeOrderId: activeOrderId,
+                onAssignFollowUp: _openAssignAdditionalInspectionDialog,
+                onMarkReviewed: (id) =>
+                    _updateAdditionalFindingStatus(id, 'reviewed'),
+                onCreateSupplementaryEstimate: (finding) =>
+                    _openSupplementaryEstimateDialog(targetFindings: [finding]),
+                onDismissFinding: (id) =>
+                    _updateAdditionalFindingStatus(id, 'dismissed'),
               ),
               const SizedBox(height: 16),
-              _buildFilterRow(isDark),
-              const SizedBox(height: 12),
-              _buildFindingsList(isDark, textColor, secondaryTextColor),
+              AdminInspectionFindingsList(
+                allFindings: _findings,
+                filteredFindings: _filteredFindings,
+                activeFilter: _activeFilter,
+                onSelectFilter: (filter) =>
+                    setState(() => _activeFilter = filter),
+              ),
               const SizedBox(height: 24),
-              _buildActionBar(),
+              AdminInspectionActionBar(
+                hasOrder: _telemetry != null ||
+                    (_selectedOrderId != null && _selectedOrderId!.isNotEmpty),
+                hasTelemetry: _telemetry != null,
+                orderId: activeOrderId ?? '',
+                isPrimaryEstimateLocked: _isPrimaryEstimateLocked,
+                lockExplanation: _buildLockExplanation(),
+                hasEstimatePendingFindings: hasEstimatePendingFindings,
+                onCreateEstimate: _navigateToEstimate,
+                onAssignAdditionalInspection:
+                    _openAssignAdditionalInspectionDialog,
+                onCreateSupplementaryEstimate: () =>
+                    _openSupplementaryEstimateDialog(),
+                onViewLockedEstimate: () {
+                  GoRouter.maybeOf(context)?.go(
+                    '${RoutePaths.adminEstimateBuilder}?orderId=$activeOrderId',
+                  );
+                },
+                onOpenWorkshopFloor: () {
+                  GoRouter.maybeOf(context)?.go(RoutePaths.adminWorkshopFloor);
+                },
+              ),
               const SizedBox(height: 32),
             ],
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildInspectionSelector(
-    bool isDark,
-    Color textColor,
-    Color secondaryTextColor,
-  ) {
-    final currentValue = _availableInspections.any(
-            (row) => row['id'] == _selectedInspectionId)
-        ? _selectedInspectionId
-        : null;
-
-    return PitCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
-        children: [
-          Icon(Icons.directions_car, size: 18, color: secondaryTextColor),
-          const SizedBox(width: 10),
-          Text(
-            'INSPECTION RECORD',
-            style: AppTypography.labelSmall(
-              color: secondaryTextColor,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                key: const Key('dropdown_inspection_selector'),
-                value: currentValue,
-                isExpanded: true,
-                items: _availableInspections.map((row) {
-                  final id = row['id'] as String? ?? '';
-                  final so = row['service_orders'] as Map<String, dynamic>?;
-                  final veh = so?['vehicles'] as Map<String, dynamic>?;
-                  final orderNum =
-                      so?['order_number'] as String? ?? 'Service Order';
-                  final plate = veh?['license_plate'] as String? ?? '';
-                  final model = veh?['model'] as String? ?? '';
-                  final tplMap = so?['service_templates'] as Map<String, dynamic>?;
-                  final tplName = (row['template_name'] as String?) ??
-                      (tplMap?['name'] as String?) ??
-                      '';
-                  final schemaRaw = row['checklist_schema'] as List?;
-                  final schemaLabel = tplName.isNotEmpty
-                      ? (schemaRaw != null && schemaRaw.isNotEmpty
-                          ? '$tplName (${schemaRaw.length})'
-                          : tplName)
-                      : (schemaRaw != null && schemaRaw.isNotEmpty
-                          ? '${schemaRaw.length} checks'
-                          : '');
-                  final status =
-                      (row['status'] as String? ?? '').toUpperCase();
-                  final label = [
-                    orderNum,
-                    if (plate.isNotEmpty) plate,
-                    if (model.isNotEmpty) model,
-                    if (schemaLabel.isNotEmpty) schemaLabel,
-                    if (status.isNotEmpty) '[$status]',
-                  ].join(' - ');
-
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(
-                      label,
-                      style: AppTypography.bodyMedium(
-                        color: textColor,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }).toList(),
-                onChanged: (nextId) {
-                  if (nextId == null) return;
-                  final row = _availableInspections.firstWhere(
-                    (r) => r['id'] == nextId,
-                    orElse: () => <String, dynamic>{},
-                  );
-                  final orderId = row['service_order_id'] as String?;
-                  if (orderId != null) {
-                    _loadReviewData(
-                      overrideOrderId: orderId,
-                      overrideInspectionId: nextId,
-                    );
-                  }
-                },
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeaderCard(
-    bool isDark,
-    Color textColor,
-    Color secondaryTextColor,
-  ) {
-    final telemetry = _telemetry!;
-
-    return PitCard(
-      accentBorderLeft: AppColors.accentRed,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.plateBackground,
-                  borderRadius: AppSpacing.roundedSmall,
-                  border: Border.all(
-                    color: AppColors.borderStrongLight,
-                    width: 1.5,
-                  ),
-                ),
-                child: Text(
-                  telemetry.licensePlate,
-                  style: AppTypography.telemetryMedium(
-                    color: AppColors.plateText,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              StatusBadge(
-                label: telemetry.orderNumber,
-                type: StatusBadgeType.neutral,
-              ),
-              KeyedSubtree(
-                key: const Key('badge_inspection_template_scope'),
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: StatusBadge.info(
-                    _resolveWorkflowBadgeLabel(),
-                    icon: Icons.layers_outlined,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            telemetry.vehicleDisplayName,
-            style: AppTypography.headlineMedium(color: textColor),
-          ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 16,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.speed, size: 16, color: secondaryTextColor),
-                  const SizedBox(width: 4),
-                  Text(
-                    telemetry.formattedOdometer,
-                    style: AppTypography.telemetrySmall(
-                      color: secondaryTextColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.person_outline,
-                      size: 16, color: secondaryTextColor),
-                  const SizedBox(width: 4),
-                  Text(
-                    telemetry.customerName,
-                    style: AppTypography.bodySmall(
-                      color: secondaryTextColor,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Divider(height: 20),
-          Text(
-            'INTAKE COMPLAINT: ${telemetry.customerComplaint}',
-            style: AppTypography.bodySmall(
-              color: secondaryTextColor,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          if (_inspection != null) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.engineering_outlined,
-                      size: 16,
-                      color: _resolvedInspectionMechanicName == null
-                          ? AppColors.warning
-                          : secondaryTextColor,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Inspector: ${_resolvedInspectionMechanicName ?? 'Unassigned'}',
-                      key: const Key('text_inspection_mechanic'),
-                      style: AppTypography.bodySmall(
-                        color: _resolvedInspectionMechanicName == null
-                            ? AppColors.warning
-                            : textColor,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    if (_canEditChecklistScope)
-                      OutlinedButton.icon(
-                        key: const Key('btn_edit_inspection_checklist_scope'),
-                        onPressed: _openEditChecklistScopeDialog,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(44, 44),
-                          foregroundColor: AppColors.info,
-                          side: const BorderSide(color: AppColors.info),
-                        ),
-                        icon: const Icon(Icons.checklist_rtl, size: 16),
-                        label: const Text('EDIT CHECKLIST SCOPE'),
-                      ),
-                    if (_canAssignInspectionMechanic)
-                      OutlinedButton.icon(
-                        key: const Key('btn_assign_inspection_mechanic'),
-                        onPressed: _isAssigningMechanic
-                            ? null
-                            : _openAssignInspectionMechanicDialog,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(44, 44),
-                          foregroundColor: AppColors.accentRed,
-                          side: const BorderSide(color: AppColors.accentRed),
-                        ),
-                        icon: _isAssigningMechanic
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.person_add_alt_1_outlined, size: 16),
-                        label: const Text('ASSIGN MECHANIC'),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryCounters(bool isDark, Color textColor) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth < 420) {
-          return Column(
-            children: [
-              Row(
-                children: [
-                  _buildCounterCard(
-                    label: 'TOTAL CHECKED',
-                    count: _findings.length,
-                    color: isDark
-                        ? AppColors.textPrimaryDark
-                        : AppColors.graphitePrimary,
-                    isDark: isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  _buildCounterCard(
-                    label: 'CRITICAL ITEMS',
-                    count: _criticalCount,
-                    color: AppColors.danger,
-                    isDark: isDark,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  _buildCounterCard(
-                    label: 'FAIR ITEMS',
-                    count: _fairCount,
-                    color: AppColors.warning,
-                    isDark: isDark,
-                  ),
-                  const SizedBox(width: 8),
-                  _buildCounterCard(
-                    label: 'GOOD ITEMS',
-                    count: _goodCount,
-                    color: AppColors.success,
-                    isDark: isDark,
-                  ),
-                ],
-              ),
-            ],
-          );
-        }
-
-        return Row(
-          children: [
-            _buildCounterCard(
-              label: 'TOTAL CHECKED',
-              count: _findings.length,
-              color:
-                  isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary,
-              isDark: isDark,
-            ),
-            const SizedBox(width: 8),
-            _buildCounterCard(
-              label: 'CRITICAL ITEMS',
-              count: _criticalCount,
-              color: AppColors.danger,
-              isDark: isDark,
-            ),
-            const SizedBox(width: 8),
-            _buildCounterCard(
-              label: 'FAIR ITEMS',
-              count: _fairCount,
-              color: AppColors.warning,
-              isDark: isDark,
-            ),
-            const SizedBox(width: 8),
-            _buildCounterCard(
-              label: 'GOOD ITEMS',
-              count: _goodCount,
-              color: AppColors.success,
-              isDark: isDark,
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildCounterCard({
-    required String label,
-    required int count,
-    required Color color,
-    required bool isDark,
-  }) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12.0, horizontal: 8.0),
-        decoration: BoxDecoration(
-          color: isDark ? AppColors.surfaceDark : AppColors.surfaceLight,
-          borderRadius: AppSpacing.roundedSmall,
-          border: Border.all(
-            color: isDark ? AppColors.borderDark : AppColors.borderLight,
-          ),
-        ),
-        child: Column(
-          children: [
-            Text(
-              '$count',
-              style: AppTypography.telemetryLarge(
-                color: color,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              textAlign: TextAlign.center,
-              style: AppTypography.labelSmall(
-                color: isDark
-                    ? AppColors.textSecondaryDark
-                    : AppColors.textSecondaryLight,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMasterSummaryCard(
-    bool isDark,
-    Color textColor,
-    Color secondaryTextColor,
-  ) {
-    return PitCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.assignment_outlined,
-                size: 20,
-                color: AppColors.accentRed,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'TECHNICIAN MASTER SUMMARY',
-                  style: AppTypography.labelLarge(
-                    color: textColor,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _inspection!.summary!,
-            style: AppTypography.bodyMedium(
-              color: textColor,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFilterRow(bool isDark) {
-    const filters = ['ALL', 'CRITICAL', 'FAIR', 'GOOD'];
-
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: filters.map((filter) {
-          final isSelected = _activeFilter == filter;
-          return Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: InkWell(
-              key: Key('filter-tab-$filter'),
-              onTap: () => setState(() => _activeFilter = filter),
-              borderRadius: AppSpacing.roundedSmall,
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 48),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? (isDark
-                          ? AppColors.surfaceElevatedDark
-                          : AppColors.graphitePrimary)
-                      : (isDark
-                          ? AppColors.surfaceDark
-                          : AppColors.surfaceLight),
-                  borderRadius: AppSpacing.roundedSmall,
-                  border: Border.all(
-                    color: isSelected
-                        ? AppColors.accentRed
-                        : (isDark
-                            ? AppColors.borderDark
-                            : AppColors.borderLight),
-                  ),
-                ),
-                child: Center(
-                  child: Text(
-                    filter,
-                    style: AppTypography.labelSmall(
-                      color: isSelected
-                          ? Colors.white
-                          : (isDark
-                              ? AppColors.textPrimaryDark
-                              : AppColors.graphitePrimary),
-                      fontWeight:
-                          isSelected ? FontWeight.w700 : FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
-        }).toList(),
-      ),
-    );
-  }
-
-  Widget _buildFindingsList(
-    bool isDark,
-    Color textColor,
-    Color secondaryTextColor,
-  ) {
-    if (_findings.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(24.0),
-        alignment: Alignment.center,
-        child: Text(
-          'No diagnostic findings recorded for this inspection yet.',
-          style: AppTypography.bodyMedium(color: secondaryTextColor),
-        ),
-      );
-    }
-
-    final findings = _filteredFindings;
-
-    if (findings.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(24.0),
-        alignment: Alignment.center,
-        child: Text(
-          'No findings found matching filter "$_activeFilter".',
-          style: AppTypography.bodyMedium(color: secondaryTextColor),
-        ),
-      );
-    }
-
-    return Column(
-      children: findings.map((finding) {
-        Color conditionColor;
-        switch (finding.condition) {
-          case FindingCondition.good:
-            conditionColor = AppColors.success;
-          case FindingCondition.fair:
-            conditionColor = AppColors.warning;
-          case FindingCondition.critical:
-            conditionColor = AppColors.danger;
-        }
-
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12.0),
-          child: PitCard(
-            accentBorderLeft: conditionColor,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          finding.category.toUpperCase(),
-                          style: AppTypography.labelSmall(
-                            color: secondaryTextColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        Text(
-                          finding.itemName,
-                          style: AppTypography.bodyLarge(
-                            color: textColor,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        StatusBadge(
-                          label: finding.condition.displayName.toUpperCase(),
-                          color: conditionColor,
-                        ),
-                        if (finding.condition != FindingCondition.good)
-                          StatusBadge(
-                            label:
-                                '${finding.severity.displayName.toUpperCase()} PRIORITY',
-                            type: finding.severity == SeverityLevel.urgent
-                                ? StatusBadgeType.danger
-                                : StatusBadgeType.warning,
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-                if (finding.notes != null && finding.notes!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    'Notes: ${finding.notes}',
-                    style: AppTypography.bodySmall(color: textColor),
-                  ),
-                ],
-                if (finding.recommendedAction != null &&
-                    finding.recommendedAction!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? AppColors.surfaceContainerDark
-                          : AppColors.surfaceContainerLight,
-                      borderRadius: AppSpacing.roundedSmall,
-                      border: Border.all(
-                        color: finding.condition == FindingCondition.critical
-                            ? AppColors.danger.withValues(alpha: 0.4)
-                            : (isDark
-                                ? AppColors.borderDark
-                                : AppColors.borderLight),
-                      ),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.build_circle_outlined,
-                          size: 16,
-                          color: AppColors.accentRed,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Action: ${finding.recommendedAction}',
-                            style: AppTypography.bodySmall(
-                              color: textColor,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      }).toList(),
-    );
-  }
-
-  StatusBadgeType _findingStatusBadgeType(String statusLower) {
-    switch (statusLower) {
-      case 'reported':
-        return StatusBadgeType.warning;
-      case 'reviewed':
-        return StatusBadgeType.info;
-      case 'estimated':
-        return StatusBadgeType.inProgress;
-      case 'resolved':
-      case 'approved':
-        return StatusBadgeType.success;
-      case 'dismissed':
-      default:
-        return StatusBadgeType.neutral;
-    }
-  }
-
-  Widget _buildAdditionalFindingsSection(
-    bool isDark,
-    Color textColor,
-    Color secondaryTextColor,
-  ) {
-    final activeOrderId =
-        _telemetry?.orderId ?? _selectedOrderId ?? widget.serviceOrderId;
-    final openCount = _additionalFindings.where((f) {
-      final s = (f['status'] as String? ?? 'reported').toLowerCase();
-      return s == 'reported' || s == 'reviewed';
-    }).length;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            const Icon(
-              Icons.warning_amber_rounded,
-              size: 20,
-              color: AppColors.warning,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'ADDITIONAL MID-REPAIR FINDINGS',
-                style: AppTypography.labelLarge(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            if (_additionalFindings.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              StatusBadge(
-                label: openCount > 0
-                    ? '$openCount OPEN'
-                    : '${_additionalFindings.length} PROCESSED',
-                type: openCount > 0
-                    ? StatusBadgeType.warning
-                    : StatusBadgeType.success,
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (_additionalFindings.isEmpty)
-          PitCard(
-            child: Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'No mid-repair additional findings reported for this service order.',
-                  style: AppTypography.bodySmall(color: secondaryTextColor),
-                ),
-                if (activeOrderId != null && activeOrderId.isNotEmpty)
-                  OutlinedButton.icon(
-                    onPressed: _openAssignAdditionalInspectionDialog,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(44, 44),
-                    ),
-                    icon: const Icon(Icons.assignment_ind_outlined, size: 16),
-                    label: const Text('REQUEST FOLLOW-UP CHECK'),
-                  ),
-              ],
-            ),
-          )
-        else
-          ..._additionalFindings.map((finding) {
-            final findingId = (finding['id'] as String?) ?? '';
-            final severity =
-                (finding['severity'] as String? ?? 'medium').toLowerCase();
-            final statusLower =
-                (finding['status'] as String? ?? 'reported').toLowerCase().trim();
-            final status = statusLower.toUpperCase();
-            final isResolved =
-                statusLower == 'resolved' || statusLower == 'dismissed';
-            final isUpdating = _updatingFindingIds.contains(findingId);
-            final title = (finding['title'] as String?) ?? 'Additional Finding';
-            final description = (finding['description'] as String?) ?? '';
-            final profileMap = finding['profiles'] as Map<String, dynamic>?;
-            final reporterMap = finding['reporter'] as Map<String, dynamic>?;
-            final reporterName = (profileMap?['full_name'] as String?) ??
-                (reporterMap?['full_name'] as String?) ??
-                (finding['reporter_name'] as String?) ??
-                'Technician';
-
-            final Color severityColor;
-            final StatusBadgeType severityBadge;
-            if (severity == 'urgent' || severity == 'high') {
-              severityColor = AppColors.danger;
-              severityBadge = StatusBadgeType.danger;
-            } else if (severity == 'medium') {
-              severityColor = AppColors.warning;
-              severityBadge = StatusBadgeType.warning;
-            } else {
-              severityColor = AppColors.info;
-              severityBadge = StatusBadgeType.info;
-            }
-
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: PitCard(
-                accentBorderLeft: severityColor,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: double.infinity,
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            title,
-                            style: AppTypography.bodyLarge(
-                              color: textColor,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              StatusBadge(
-                                label: severity.toUpperCase(),
-                                type: severityBadge,
-                              ),
-                              StatusBadge(
-                                key: Key('badge_finding_status_$findingId'),
-                                label: status,
-                                type: _findingStatusBadgeType(statusLower),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (description.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        description,
-                        style: AppTypography.bodySmall(color: textColor),
-                      ),
-                    ],
-                    const SizedBox(height: 6),
-                    Text(
-                      'Reported by: $reporterName',
-                      style: AppTypography.labelSmall(
-                        color: secondaryTextColor,
-                      ),
-                    ),
-                    if (!isResolved && findingId.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          if (statusLower == 'reported')
-                            OutlinedButton.icon(
-                              key: Key('btn_mark_reviewed_finding_$findingId'),
-                              onPressed: isUpdating
-                                  ? null
-                                  : () => _updateAdditionalFindingStatus(
-                                        findingId,
-                                        'reviewed',
-                                      ),
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(44, 44),
-                              ),
-                              icon: const Icon(
-                                Icons.fact_check_outlined,
-                                size: 16,
-                              ),
-                              label: const Text('MARK REVIEWED'),
-                            ),
-                          if (statusLower == 'reported' ||
-                              statusLower == 'reviewed')
-                            ElevatedButton.icon(
-                              key: Key(
-                                'btn_supplementary_estimate_finding_$findingId',
-                              ),
-                              onPressed: isUpdating
-                                  ? null
-                                  : () => _openSupplementaryEstimateDialog(
-                                        targetFindings: [finding],
-                                      ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.warning,
-                                foregroundColor: Colors.black,
-                                minimumSize: const Size(44, 44),
-                                elevation: 0,
-                              ),
-                              icon: const Icon(Icons.post_add_outlined, size: 16),
-                              label: const Text('SUPPLEMENTARY ESTIMATE'),
-                            ),
-                          TextButton.icon(
-                            key: Key('btn_dismiss_finding_$findingId'),
-                            onPressed: isUpdating
-                                ? null
-                                : () => _updateAdditionalFindingStatus(
-                                      findingId,
-                                      'dismissed',
-                                    ),
-                            style: TextButton.styleFrom(
-                              foregroundColor: AppColors.danger,
-                              minimumSize: const Size(44, 44),
-                            ),
-                            icon: const Icon(Icons.close, size: 16),
-                            label: const Text('DISMISS'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            );
-          }),
-      ],
-    );
-  }
-
-  Widget _buildActionBar() {
-    final hasOrder = _telemetry != null ||
-        (_selectedOrderId != null && _selectedOrderId!.isNotEmpty);
-    final orderId =
-        _telemetry?.orderId ?? _selectedOrderId ?? widget.serviceOrderId ?? '';
-    final activeEst = _activePrimaryEstimate;
-    final orderStatus = (_telemetry?.status ?? '').toLowerCase().trim();
-    final hasEstimatePendingFindings = _additionalFindings.any((f) {
-      final s = (f['status'] as String? ?? 'reported').toLowerCase().trim();
-      return s == 'reported' || s == 'reviewed';
-    });
-
-    final String lockExplanation;
-    if (activeEst != null) {
-      final rev = activeEst['revision_number'] ?? 1;
-      final estStatus =
-          (activeEst['status'] as String? ?? 'sent').toUpperCase().replaceAll('_', ' ');
-      lockExplanation =
-          'A primary estimate (Revision #$rev, $estStatus) already exists for this service order. Creating a duplicate primary estimate is locked.';
-    } else {
-      final orderLabel = orderStatus.toUpperCase().replaceAll('_', ' ');
-      lockExplanation =
-          'Service order status is $orderLabel. Repair execution or authorization is already underway, so creating a new primary estimate is locked.';
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_isPrimaryEstimateLocked) ...[
-          PitCard(
-            key: const Key('banner_estimate_locked'),
-            accentBorderLeft: AppColors.info,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.lock_outline,
-                      size: 20,
-                      color: AppColors.info,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'PRIMARY ESTIMATE LOCKED',
-                        style: AppTypography.labelLarge(
-                          color: AppColors.info,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  lockExplanation,
-                  style: AppTypography.bodySmall(),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    if (orderId.isNotEmpty)
-                      ElevatedButton.icon(
-                        key: const Key('btn_view_locked_estimate'),
-                        onPressed: () {
-                          GoRouter.maybeOf(context)?.go(
-                            '${RoutePaths.adminEstimateBuilder}?orderId=$orderId',
-                          );
-                        },
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.info,
-                          foregroundColor: Colors.white,
-                          minimumSize: const Size(44, 44),
-                          elevation: 0,
-                        ),
-                        icon: const Icon(Icons.visibility_outlined, size: 18),
-                        label: const Text('VIEW ESTIMATE'),
-                      ),
-                    OutlinedButton.icon(
-                      key: const Key('btn_open_workshop_floor_from_review'),
-                      onPressed: () {
-                        GoRouter.maybeOf(context)
-                            ?.go(RoutePaths.adminWorkshopFloor);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size(44, 44),
-                      ),
-                      icon: const Icon(Icons.warehouse_outlined, size: 18),
-                      label: const Text('OPEN WORKSHOP FLOOR'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            if (!_isPrimaryEstimateLocked)
-              ElevatedButton.icon(
-                key: const Key('create-estimate-button'),
-                onPressed: _telemetry == null ? null : _navigateToEstimate,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.accentRed,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(44, 52),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: AppSpacing.roundedSmall,
-                  ),
-                  elevation: 0,
-                ),
-                icon: const Icon(Icons.calculate_outlined, size: 20),
-                label: Text(
-                  'CREATE ESTIMATE FROM FINDINGS',
-                  style: AppTypography.labelLarge(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            OutlinedButton.icon(
-              key: const Key('btn_assign_additional_inspection'),
-              onPressed:
-                  hasOrder ? _openAssignAdditionalInspectionDialog : null,
-              style: OutlinedButton.styleFrom(
-                minimumSize: const Size(44, 52),
-                shape: RoundedRectangleBorder(
-                  borderRadius: AppSpacing.roundedSmall,
-                ),
-              ),
-              icon: const Icon(Icons.person_search_outlined, size: 20),
-              label: Text(
-                'ASSIGN ADDITIONAL INSPECTION',
-                style: AppTypography.labelLarge(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            if (hasEstimatePendingFindings)
-              ElevatedButton.icon(
-                key: const Key('btn_create_supplementary_estimate'),
-                onPressed:
-                    hasOrder ? () => _openSupplementaryEstimateDialog() : null,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.warning,
-                  foregroundColor: Colors.black,
-                  minimumSize: const Size(44, 52),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: AppSpacing.roundedSmall,
-                  ),
-                  elevation: 0,
-                ),
-                icon: const Icon(Icons.post_add_outlined, size: 20),
-                label: Text(
-                  'CREATE SUPPLEMENTARY ESTIMATE',
-                  style: AppTypography.labelLarge(
-                    color: Colors.black,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _AssignInspectionMechanicDialog extends StatefulWidget {
-  const _AssignInspectionMechanicDialog({
-    required this.orderNumber,
-    required this.currentMechanicId,
-    required this.mechanics,
-  });
-
-  final String orderNumber;
-  final String? currentMechanicId;
-  final List<Map<String, dynamic>> mechanics;
-
-  @override
-  State<_AssignInspectionMechanicDialog> createState() =>
-      _AssignInspectionMechanicDialogState();
-}
-
-class _AssignInspectionMechanicDialogState
-    extends State<_AssignInspectionMechanicDialog> {
-  String? _selectedMechanicId;
-
-  @override
-  void initState() {
-    super.initState();
-    final hasCurrent = widget.currentMechanicId != null &&
-        widget.mechanics.any((m) => m['id'] == widget.currentMechanicId);
-    if (hasCurrent) {
-      _selectedMechanicId = widget.currentMechanicId;
-    } else if (widget.mechanics.isNotEmpty) {
-      _selectedMechanicId = widget.mechanics.first['id'] as String?;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      title: Text(
-        'ASSIGN INSPECTION MECHANIC',
-        style: AppTypography.headlineSmall(),
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Service Order: ${widget.orderNumber}',
-              style: AppTypography.bodySmall(fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 12),
-            if (widget.mechanics.isEmpty)
-              const Text(
-                'No active mechanics found. Please add or configure a mechanic account first.',
-              )
-            else
-              DropdownButtonFormField<String>(
-                key: const Key('dropdown_inspection_mechanic'),
-                initialValue: _selectedMechanicId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Technician *',
-                  border: OutlineInputBorder(),
-                ),
-                items: widget.mechanics.map((m) {
-                  final id = m['id'] as String? ?? '';
-                  final name = (m['full_name'] as String?) ??
-                      (m['phone_number'] as String?) ??
-                      id;
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(name, overflow: TextOverflow.ellipsis),
-                  );
-                }).toList(),
-                onChanged: (val) => setState(() => _selectedMechanicId = val),
-              ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(null),
-          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
-          child: const Text('CANCEL'),
-        ),
-        ElevatedButton(
-          key: const Key('btn_confirm_inspection_mechanic'),
-          onPressed: widget.mechanics.isEmpty || _selectedMechanicId == null
-              ? null
-              : () => Navigator.of(context).pop(_selectedMechanicId),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.accentRed,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(44, 48),
-          ),
-          child: const Text('CONFIRM MECHANIC'),
-        ),
-      ],
-    );
-  }
-}
-
-class _AssignAdditionalInspectionDialog extends StatefulWidget {
-  const _AssignAdditionalInspectionDialog({
-    required this.orderNumber,
-    required this.mechanics,
-    required this.onAssign,
-  });
-
-  final String orderNumber;
-  final List<Map<String, dynamic>> mechanics;
-  final Future<void> Function(String mechanicId, String? notes) onAssign;
-
-  @override
-  State<_AssignAdditionalInspectionDialog> createState() =>
-      _AssignAdditionalInspectionDialogState();
-}
-
-class _AssignAdditionalInspectionDialogState
-    extends State<_AssignAdditionalInspectionDialog> {
-  final TextEditingController _notesController = TextEditingController();
-  String? _selectedMechanicId;
-  bool _isSaving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.mechanics.isNotEmpty) {
-      _selectedMechanicId = widget.mechanics.first['id'] as String?;
-    }
-  }
-
-  @override
-  void dispose() {
-    _notesController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final mechanicId = _selectedMechanicId;
-    if (mechanicId == null || mechanicId.isEmpty) {
-      setState(() => _error = 'Please select a mechanic.');
-      return;
-    }
-
-    setState(() {
-      _isSaving = true;
-      _error = null;
-    });
-
-    try {
-      await widget.onAssign(mechanicId, _notesController.text.trim());
-      if (mounted) {
-        Navigator.of(context).pop(true);
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = 'Failed to assign additional inspection: $e';
-          _isSaving = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      title: Text(
-        'ASSIGN ADDITIONAL INSPECTION',
-        style: AppTypography.headlineSmall(),
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              'Service Order: ${widget.orderNumber}',
-              style: AppTypography.bodySmall(fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 12),
-            if (_error != null) ...[
-              Text(
-                _error!,
-                style: AppTypography.bodySmall(color: AppColors.danger),
-              ),
-              const SizedBox(height: 8),
-            ],
-            if (widget.mechanics.isEmpty)
-              const Text(
-                'No active mechanics found. Please add or configure a mechanic account first.',
-              )
-            else
-              DropdownButtonFormField<String>(
-                key: const Key('dropdown_additional_inspection_mechanic'),
-                initialValue: _selectedMechanicId,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Technician *',
-                  border: OutlineInputBorder(),
-                ),
-                items: widget.mechanics.map((m) {
-                  final id = m['id'] as String? ?? '';
-                  final name = (m['full_name'] as String?) ??
-                      (m['phone_number'] as String?) ??
-                      id;
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(name, overflow: TextOverflow.ellipsis),
-                  );
-                }).toList(),
-                onChanged: _isSaving
-                    ? null
-                    : (val) => setState(() => _selectedMechanicId = val),
-              ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('input_additional_inspection_notes'),
-              controller: _notesController,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Inspection Instructions (Optional)',
-                hintText:
-                    'Specify components or mid-repair symptoms to verify...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
-          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
-          child: const Text('CANCEL'),
-        ),
-        ElevatedButton(
-          key: const Key('btn_confirm_additional_inspection'),
-          onPressed:
-              (_isSaving || widget.mechanics.isEmpty) ? null : _submit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.accentRed,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(44, 48),
-          ),
-          child: _isSaving
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Text('ASSIGN INSPECTION'),
-        ),
-      ],
-    );
-  }
-}
-
-class _SupplementaryRowDraft {
-  _SupplementaryRowDraft({
-    required this.itemType,
-    required String description,
-    required int quantity,
-    required int unitPriceIdr,
-  })  : descCtrl = TextEditingController(text: description),
-        qtyCtrl = TextEditingController(text: quantity.toString()),
-        priceCtrl = TextEditingController(text: unitPriceIdr.toString());
-
-  String itemType;
-  final TextEditingController descCtrl;
-  final TextEditingController qtyCtrl;
-  final TextEditingController priceCtrl;
-
-  void dispose() {
-    descCtrl.dispose();
-    qtyCtrl.dispose();
-    priceCtrl.dispose();
-  }
-}
-
-class _SupplementaryEstimateDialog extends StatefulWidget {
-  const _SupplementaryEstimateDialog({
-    required this.orderNumber,
-    required this.additionalFindings,
-    required this.taxPercent,
-    required this.onSubmit,
-  });
-
-  final String orderNumber;
-  final List<Map<String, dynamic>> additionalFindings;
-  final double taxPercent;
-  final Future<void> Function({
-    required List<Map<String, dynamic>> items,
-    required int subtotalCents,
-    required int taxCents,
-    required int totalCents,
-    required String? notes,
-  }) onSubmit;
-
-  @override
-  State<_SupplementaryEstimateDialog> createState() =>
-      _SupplementaryEstimateDialogState();
-}
-
-class _SupplementaryEstimateDialogState
-    extends State<_SupplementaryEstimateDialog> {
-  final TextEditingController _notesController = TextEditingController(
-    text: 'Supplementary estimate for additional mid-repair findings',
-  );
-  final List<_SupplementaryRowDraft> _rows = [];
-  bool _isSaving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    final unreported = widget.additionalFindings.where((f) {
-      final status = (f['status'] as String? ?? 'reported').toLowerCase();
-      return status == 'reported' || status == 'reviewed';
-    }).toList();
-    final seed =
-        unreported.isNotEmpty ? unreported : widget.additionalFindings;
-
-    for (final f in seed) {
-      final title = (f['title'] as String? ?? '').trim();
-      final desc = (f['description'] as String? ?? '').trim();
-      final combined = [
-        if (title.isNotEmpty) title,
-        if (desc.isNotEmpty && desc != title) desc,
-      ].join(': ');
-      _rows.add(
-        _SupplementaryRowDraft(
-          itemType: 'part',
-          description: combined.isNotEmpty ? combined : 'Additional work',
-          quantity: 1,
-          unitPriceIdr: 0,
-        ),
-      );
-    }
-    if (_rows.isEmpty) {
-      _rows.add(
-        _SupplementaryRowDraft(
-          itemType: 'part',
-          description: '',
-          quantity: 1,
-          unitPriceIdr: 0,
-        ),
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _notesController.dispose();
-    for (final row in _rows) {
-      row.dispose();
-    }
-    super.dispose();
-  }
-
-  int _computeSubtotalCents() {
-    var sum = 0;
-    for (final row in _rows) {
-      final qty = int.tryParse(row.qtyCtrl.text.trim()) ?? 0;
-      final unitIdr = int.tryParse(row.priceCtrl.text.trim()) ?? 0;
-      if (qty > 0 && unitIdr >= 0) {
-        sum += qty * unitIdr * 100;
-      }
-    }
-    return sum;
-  }
-
-  String _formatTaxLabel(double taxPercent) => taxPercent % 1 == 0
-      ? '${taxPercent.toInt()}%'
-      : '${taxPercent.toStringAsFixed(1)}%';
-
-  Future<void> _submit() async {
-    if (_rows.isEmpty) {
-      setState(() => _error = 'Add at least one line item.');
-      return;
-    }
-
-    final parsedItems = <Map<String, dynamic>>[];
-    var subtotalCents = 0;
-    for (var i = 0; i < _rows.length; i++) {
-      final row = _rows[i];
-      final desc = row.descCtrl.text.trim();
-      final qty = int.tryParse(row.qtyCtrl.text.trim()) ?? 0;
-      final unitIdr = int.tryParse(row.priceCtrl.text.trim()) ?? -1;
-      if (desc.isEmpty) {
-        setState(() => _error = 'Item ${i + 1} description cannot be empty.');
-        return;
-      }
-      if (qty < 1) {
-        setState(() => _error = 'Item ${i + 1} quantity must be at least 1.');
-        return;
-      }
-      if (unitIdr <= 0) {
-        setState(
-          () => _error = 'Item ${i + 1} unit price must be greater than Rp 0.',
-        );
-        return;
-      }
-      final unitPriceCents = unitIdr * 100;
-      final lineTotalCents = unitPriceCents * qty;
-      subtotalCents += lineTotalCents;
-      parsedItems.add({
-        'item_type': row.itemType,
-        'description': desc,
-        'quantity': qty,
-        'unit_price_cents': unitPriceCents,
-        'total_price_cents': lineTotalCents,
-      });
-    }
-
-    final taxCents = (subtotalCents * widget.taxPercent / 100).round();
-    final totalCents = subtotalCents + taxCents;
-
-    setState(() {
-      _isSaving = true;
-      _error = null;
-    });
-
-    try {
-      await widget.onSubmit(
-        items: parsedItems,
-        subtotalCents: subtotalCents,
-        taxCents: taxCents,
-        totalCents: totalCents,
-        notes: _notesController.text.trim(),
-      );
-      if (mounted) {
-        Navigator.of(context).pop(true);
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = 'Failed to create supplementary estimate: $e';
-          _isSaving = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final subtotalCents = _computeSubtotalCents();
-    final taxCents = (subtotalCents * widget.taxPercent / 100).round();
-    final totalCents = subtotalCents + taxCents;
-
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      title: Text(
-        'SUPPLEMENTARY ESTIMATE',
-        style: AppTypography.headlineSmall(),
-      ),
-      content: SizedBox(
-        width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Order ${widget.orderNumber}: Price additional findings for customer authorization.',
-                style: AppTypography.bodySmall(),
-              ),
-              const SizedBox(height: 12),
-              if (_error != null) ...[
-                Text(
-                  _error!,
-                  style: AppTypography.bodySmall(color: AppColors.danger),
-                ),
-                const SizedBox(height: 8),
-              ],
-              ...List.generate(_rows.length, (i) {
-                final row = _rows[i];
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      border: Border.all(color: AppColors.borderLight),
-                      borderRadius: AppSpacing.roundedSmall,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            DropdownButton<String>(
-                              value: row.itemType,
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'part',
-                                  child: Text('PART'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'labor',
-                                  child: Text('LABOR'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'package',
-                                  child: Text('PACKAGE'),
-                                ),
-                              ],
-                              onChanged: _isSaving
-                                  ? null
-                                  : (val) {
-                                      if (val != null) {
-                                        setState(() => row.itemType = val);
-                                      }
-                                    },
-                            ),
-                            if (_rows.length > 1)
-                              IconButton(
-                                onPressed: _isSaving
-                                    ? null
-                                    : () {
-                                        setState(() {
-                                          final removed = _rows.removeAt(i);
-                                          removed.dispose();
-                                        });
-                                      },
-                                icon: const Icon(
-                                  Icons.delete_outline,
-                                  color: AppColors.danger,
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        TextField(
-                          key: Key('supplementary_item_desc_$i'),
-                          controller: row.descCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Description *',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              flex: 2,
-                              child: TextField(
-                                key: Key('supplementary_item_qty_$i'),
-                                controller: row.qtyCtrl,
-                                keyboardType: TextInputType.number,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                ],
-                                onChanged: (_) => setState(() {}),
-                                decoration: const InputDecoration(
-                                  labelText: 'Qty *',
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              flex: 4,
-                              child: TextField(
-                                key: Key('supplementary_item_price_$i'),
-                                controller: row.priceCtrl,
-                                keyboardType: TextInputType.number,
-                                inputFormatters: [
-                                  FilteringTextInputFormatter.digitsOnly,
-                                ],
-                                onChanged: (_) => setState(() {}),
-                                decoration: const InputDecoration(
-                                  labelText: 'Unit Price (Rp) *',
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              }),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  key: const Key('btn_add_supplementary_row'),
-                  onPressed: _isSaving
-                      ? null
-                      : () {
-                          setState(() {
-                            _rows.add(
-                              _SupplementaryRowDraft(
-                                itemType: 'part',
-                                description: '',
-                                quantity: 1,
-                                unitPriceIdr: 0,
-                              ),
-                            );
-                          });
-                        },
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(44, 44),
-                  ),
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text('ADD LINE ITEM'),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                key: const Key('input_supplementary_notes'),
-                controller: _notesController,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Customer Notes (Optional)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceContainerLight.withValues(alpha: 0.4),
-                  borderRadius: AppSpacing.roundedSmall,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      alignment: WrapAlignment.spaceBetween,
-                      children: [
-                        Text('Subtotal', style: AppTypography.bodySmall()),
-                        Text(
-                          CurrencyFormatter.formatIdr(subtotalCents),
-                          style: AppTypography.bodySmall(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      alignment: WrapAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          '${_formatTaxLabel(widget.taxPercent)} PPN',
-                          style: AppTypography.bodySmall(),
-                        ),
-                        Text(
-                          CurrencyFormatter.formatIdr(taxCents),
-                          style: AppTypography.bodySmall(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      alignment: WrapAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Total Supplementary',
-                          style: AppTypography.labelLarge(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          CurrencyFormatter.formatIdr(totalCents),
-                          style: AppTypography.labelLarge(
-                            color: AppColors.accentRed,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
-          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
-          child: const Text('CANCEL'),
-        ),
-        ElevatedButton(
-          key: const Key('btn_publish_supplementary_estimate'),
-          onPressed: _isSaving ? null : _submit,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.accentRed,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(44, 48),
-          ),
-          child: _isSaving
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Text('PUBLISH TO CUSTOMER'),
-        ),
-      ],
-    );
-  }
-}
-
-class _ScopeCheckDraft {
-  _ScopeCheckDraft({
-    required String category,
-    required String itemName,
-    this.required = true,
-  })  : categoryController = TextEditingController(text: category),
-        itemNameController = TextEditingController(text: itemName);
-
-  final TextEditingController categoryController;
-  final TextEditingController itemNameController;
-  bool required;
-
-  void dispose() {
-    categoryController.dispose();
-    itemNameController.dispose();
-  }
-}
-
-class _EditChecklistScopeDialog extends StatefulWidget {
-  const _EditChecklistScopeDialog({
-    required this.inspection,
-    required this.orderNumber,
-    required this.inspectionRepository,
-    required this.templateRepository,
-    this.initialScopeName,
-  });
-
-  final InspectionModel inspection;
-  final String orderNumber;
-  final IInspectionRepository inspectionRepository;
-  final IServiceTemplateRepository templateRepository;
-  final String? initialScopeName;
-
-  @override
-  State<_EditChecklistScopeDialog> createState() =>
-      _EditChecklistScopeDialogState();
-}
-
-class _EditChecklistScopeDialogState extends State<_EditChecklistScopeDialog> {
-  final TextEditingController _scopeNameController = TextEditingController();
-  final List<_ScopeCheckDraft> _rows = [];
-
-  List<ServiceTemplateModel> _templates = [];
-  String? _selectedTemplateId;
-  bool _isLoadingTemplates = false;
-  bool _isSaving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedTemplateId = widget.inspection.templateId;
-    _scopeNameController.text =
-        widget.inspection.templateName ?? widget.initialScopeName ?? 'Custom Checklist';
-
-    final existing = widget.inspection.checklistSchema ?? const [];
-    if (existing.isNotEmpty) {
-      for (final item in existing) {
-        _rows.add(
-          _ScopeCheckDraft(
-            category: item.category,
-            itemName: item.itemName,
-            required: item.required,
-          ),
-        );
-      }
-    } else {
-      _rows.add(_ScopeCheckDraft(category: 'General', itemName: ''));
-    }
-
-    _loadTemplates();
-  }
-
-  @override
-  void dispose() {
-    _scopeNameController.dispose();
-    for (final row in _rows) {
-      row.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _loadTemplates() async {
-    setState(() => _isLoadingTemplates = true);
-    final res = await widget.templateRepository.fetchTemplates(activeOnly: true);
-    if (!mounted) return;
-    res.when(
-      success: (list) {
-        setState(() {
-          _templates = list;
-          _isLoadingTemplates = false;
-        });
-      },
-      failure: (_) {
-        setState(() => _isLoadingTemplates = false);
-      },
-    );
-  }
-
-  void _applyTemplatePreset(ServiceTemplateModel tpl) {
-    setState(() {
-      _selectedTemplateId = tpl.id;
-      _scopeNameController.text = tpl.name;
-      for (final row in _rows) {
-        row.dispose();
-      }
-      _rows.clear();
-      for (final item in tpl.inspectionItems) {
-        _rows.add(
-          _ScopeCheckDraft(
-            category: item.category,
-            itemName: item.itemName,
-            required: item.required,
-          ),
-        );
-      }
-      if (_rows.isEmpty) {
-        _rows.add(_ScopeCheckDraft(category: 'General', itemName: ''));
-      }
-      _error = null;
-    });
-  }
-
-  Future<void> _save() async {
-    final checks = _rows
-        .map(
-          (r) => InspectionCheckItem(
-            category: r.categoryController.text.trim().isEmpty
-                ? 'General'
-                : r.categoryController.text.trim(),
-            itemName: r.itemNameController.text.trim(),
-            required: r.required,
-          ),
-        )
-        .where((item) => item.itemName.isNotEmpty)
-        .toList();
-
-    if (checks.isEmpty) {
-      setState(() {
-        _error = 'Add at least one non-empty check item.';
-      });
-      return;
-    }
-
-    setState(() {
-      _isSaving = true;
-      _error = null;
-    });
-
-    final scopeName = _scopeNameController.text.trim().isEmpty
-        ? 'Custom Checklist'
-        : _scopeNameController.text.trim();
-
-    final res = await widget.inspectionRepository.updateChecklistSchema(
-      inspectionId: widget.inspection.id,
-      checklistSchema: checks,
-      templateId: _selectedTemplateId,
-      templateName: scopeName,
-    );
-
-    if (!mounted) return;
-
-    res.when(
-      success: (updated) {
-        Navigator.of(context).pop(updated);
-      },
-      failure: (err) {
-        setState(() {
-          _error = err.message;
-          _isSaving = false;
-        });
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      title: Text(
-        'EDIT CHECKLIST SCOPE',
-        style: AppTypography.headlineSmall(),
-      ),
-      content: SizedBox(
-        width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Order ${widget.orderNumber}: Adjust template scope or inline check items before mechanic submission.',
-                style: AppTypography.bodySmall(),
-              ),
-              const SizedBox(height: 12),
-              if (_error != null) ...[
-                Text(
-                  _error!,
-                  style: AppTypography.bodySmall(color: AppColors.danger),
-                ),
-                const SizedBox(height: 8),
-              ],
-              if (_isLoadingTemplates)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: LinearProgressIndicator(color: AppColors.racingRed),
-                )
-              else if (_templates.isNotEmpty) ...[
-                DropdownButtonFormField<String>(
-                  key: const Key('dropdown_scope_template_preset'),
-                  isExpanded: true,
-                  initialValue: _templates.any((t) => t.id == _selectedTemplateId)
-                      ? _selectedTemplateId
-                      : null,
-                  decoration: const InputDecoration(
-                    labelText: 'Load Preset from Service Catalog (Optional)',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: _templates.map((tpl) {
-                    return DropdownMenuItem<String>(
-                      value: tpl.id,
-                      child: Text(
-                        '${tpl.name} (${tpl.checkCount} checks)',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    );
-                  }).toList(),
-                  onChanged: _isSaving
-                      ? null
-                      : (id) {
-                          if (id == null) return;
-                          final tpl = _templates
-                              .where((t) => t.id == id)
-                              .firstOrNull;
-                          if (tpl != null) _applyTemplatePreset(tpl);
-                        },
-                ),
-                const SizedBox(height: 10),
-              ],
-              TextField(
-                key: const Key('input_scope_template_name'),
-                controller: _scopeNameController,
-                decoration: const InputDecoration(
-                  labelText: 'Checklist Scope Label',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 12),
-              ..._rows.asMap().entries.map((entry) {
-                final idx = entry.key;
-                final row = entry.value;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        flex: 2,
-                        child: TextField(
-                          key: Key('scope_check_category_$idx'),
-                          controller: row.categoryController,
-                          decoration: const InputDecoration(
-                            labelText: 'Category',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        flex: 3,
-                        child: TextField(
-                          key: Key('scope_check_name_$idx'),
-                          controller: row.itemNameController,
-                          decoration: const InputDecoration(
-                            labelText: 'Item Name *',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        key: Key('btn_remove_scope_check_$idx'),
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          color: AppColors.danger,
-                        ),
-                        tooltip: 'Remove Check',
-                        onPressed: _isSaving || _rows.length <= 1
-                            ? null
-                            : () {
-                                setState(() {
-                                  final removed = _rows.removeAt(idx);
-                                  removed.dispose();
-                                });
-                              },
-                      ),
-                    ],
-                  ),
-                );
-              }),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: OutlinedButton.icon(
-                  key: const Key('btn_add_scope_check'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(44, 44),
-                  ),
-                  onPressed: _isSaving
-                      ? null
-                      : () {
-                          setState(() {
-                            _rows.add(
-                              _ScopeCheckDraft(
-                                category: _rows.isNotEmpty
-                                    ? _rows.last.categoryController.text
-                                    : 'General',
-                                itemName: '',
-                              ),
-                            );
-                          });
-                        },
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text('ADD CHECK ITEM'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(null),
-          style: TextButton.styleFrom(minimumSize: const Size(44, 44)),
-          child: const Text('CANCEL'),
-        ),
-        ElevatedButton(
-          key: const Key('btn_save_checklist_scope'),
-          onPressed: _isSaving ? null : _save,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.racingRed,
-            foregroundColor: Colors.white,
-            minimumSize: const Size(44, 48),
-          ),
-          child: _isSaving
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Text('SAVE CHECKLIST SCOPE'),
-        ),
-      ],
     );
   }
 }

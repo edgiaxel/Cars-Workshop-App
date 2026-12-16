@@ -30,6 +30,7 @@ abstract class IEstimateRepository {
     required List<String> approvedItemIds,
     required List<String> rejectedItemIds,
     String? notes,
+    String? preferredPaymentMethod,
   });
   Future<Result<List<EstimateAuthorizationModel>>> fetchAuthorizations(String estimateId);
   Future<Result<Map<String, dynamic>?>> fetchServiceOrderSummary(String orderId);
@@ -296,6 +297,7 @@ class EstimateRepository implements IEstimateRepository {
     required List<String> approvedItemIds,
     required List<String> rejectedItemIds,
     String? notes,
+    String? preferredPaymentMethod,
   }) async {
     try {
       final response = await _client.rpc(
@@ -305,6 +307,7 @@ class EstimateRepository implements IEstimateRepository {
           'p_approved_item_ids': approvedItemIds,
           'p_rejected_item_ids': rejectedItemIds,
           'p_notes': notes,
+          'p_preferred_payment_method': preferredPaymentMethod,
         },
       );
 
@@ -362,8 +365,8 @@ class EstimateRepository implements IEstimateRepository {
       final response = await _client
           .from('service_orders')
           .select('''
-            id, order_number, odometer, customer_complaint, status, assigned_bay, created_at,
-            customers:customer_id (id, full_name, phone_number, customer_type),
+            id, order_number, odometer, customer_complaint, status, assigned_bay, intake_type, service_template_id, created_at,
+            customers:customer_id (id, full_name, phone_number, customer_type, is_guest, profile_id),
             vehicles:vehicle_id (id, make, model, year, license_plate, color),
             inspections (id, status, summary, inspection_findings (*))
           ''')

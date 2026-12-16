@@ -250,4 +250,182 @@ void main() {
     );
     expect(emptyMsgFinder, findsOneWidget);
   });
+
+  testWidgets(
+      'renders 3-segment channel mix, payment settlement channel, and completed order channel filters at 1280px and 375px',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const channelBreakdown = ChannelBreakdown(
+      walkIn: ChannelSegmentMetric(
+        ordersCount: 3,
+        completedOrdersCount: 2,
+        settledRevenueCents: 30000000,
+        averageTicketCents: 15000000,
+      ),
+      registeredAdmin: ChannelSegmentMetric(
+        ordersCount: 2,
+        completedOrdersCount: 1,
+        settledRevenueCents: 20000000,
+        averageTicketCents: 20000000,
+      ),
+      registeredApp: ChannelSegmentMetric(
+        ordersCount: 5,
+        completedOrdersCount: 4,
+        settledRevenueCents: 50000000,
+        averageTicketCents: 12500000,
+      ),
+    );
+
+    const paymentMethods = [
+      PaymentMethodChannelMetric(
+        method: 'cash',
+        count: 3,
+        totalCents: 50000000,
+        adminCounterCents: 50000000,
+        customerAppCents: 0,
+      ),
+      PaymentMethodChannelMetric(
+        method: 'qris',
+        count: 4,
+        totalCents: 50000000,
+        adminCounterCents: 0,
+        customerAppCents: 50000000,
+      ),
+    ];
+
+    const approvals = ApprovalChannelSummary(
+      adminCounterCount: 3,
+      customerAppCount: 4,
+    );
+
+    final dailyWithChannels = WorkshopDailyMetrics(
+      reportDate: DateTime(2026, 12, 16),
+      activeOrdersCount: 3,
+      completedTodayCount: 7,
+      totalBays: 5,
+      baysOccupied: 2,
+      bayOccupancyRate: 40.0,
+      settledRevenueCents: 100000000,
+      outstandingReceivablesCents: 0,
+      channelBreakdown: channelBreakdown,
+      paymentMethodBreakdown: paymentMethods,
+      approvalChannelSummary: approvals,
+      completedOrders: const [
+        CompletedOrderSummary(
+          id: 'so-w1',
+          orderNumber: 'SO-WALKIN-01',
+          status: 'closed',
+          licensePlate: 'B 1111 WLK',
+          vehicleLabel: 'Toyota Avanza',
+          customerName: 'Walk-in Guest',
+          invoiceNumber: 'INV-WLK-01',
+          totalAmountCents: 15000000,
+          amountPaidCents: 15000000,
+          transactionChannel: 'walk_in',
+          paymentChannel: 'admin_counter',
+        ),
+        CompletedOrderSummary(
+          id: 'so-a1',
+          orderNumber: 'SO-APP-01',
+          status: 'closed',
+          licensePlate: 'B 2222 APP',
+          vehicleLabel: 'Honda Civic',
+          customerName: 'App Customer',
+          invoiceNumber: 'INV-APP-01',
+          totalAmountCents: 25000000,
+          amountPaidCents: 25000000,
+          transactionChannel: 'registered_app',
+          paymentChannel: 'customer_app',
+        ),
+      ],
+    );
+
+    final monthlyWithChannels = WorkshopMonthlyMetrics(
+      monthStart: DateTime(2026, 12, 1),
+      monthEnd: DateTime(2026, 12, 31),
+      totalOrdersCompleted: 7,
+      grossRevenueCents: 100000000,
+      partsCogsCents: 25000000,
+      laborRevenueCents: 60000000,
+      grossMarginCents: 75000000,
+      channelBreakdown: channelBreakdown,
+      paymentMethodBreakdown: paymentMethods,
+      approvalChannelSummary: approvals,
+      completedOrders: dailyWithChannels.completedOrders,
+    );
+
+    final fakeRepo = FakeReportsRepository(
+      daily: dailyWithChannels,
+      monthly: monthlyWithChannels,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authNotifierProvider.overrideWith(
+            () => FakeAuthNotifier(const AuthAuthenticated(adminProfile)),
+          ),
+          reportsRepositoryProvider.overrideWithValue(fakeRepo),
+        ],
+        child: const MaterialApp(
+          home: AdminReportsScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('daily_channel_mix_card')), findsOneWidget);
+    expect(find.byKey(const Key('channel_segment_walk_in')), findsOneWidget);
+    expect(
+      find.byKey(const Key('channel_segment_registered_admin')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('channel_segment_registered_app')),
+      findsOneWidget,
+    );
+    expect(find.text('Walk-in (Admin Counter)'), findsOneWidget);
+    expect(find.text('Registered (Admin Counter)'), findsOneWidget);
+    expect(find.text('Registered (Customer App)'), findsOneWidget);
+    expect(find.textContaining('3 approvals', findRichText: true), findsOneWidget);
+    expect(find.textContaining('4 approvals', findRichText: true), findsOneWidget);
+
+    expect(find.byKey(const Key('daily_payment_channel_card')), findsOneWidget);
+    expect(find.text('CASH'), findsOneWidget);
+    expect(find.text('QRIS'), findsOneWidget);
+
+    // Filter completed orders by Walk-in chip
+    final walkInFilter = find.byKey(const Key('chip_orders_filter_walk_in'));
+    await tester.scrollUntilVisible(
+      walkInFilter,
+      200.0,
+      scrollable: find
+          .descendant(
+            of: find.byType(RefreshIndicator),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.tap(walkInFilter);
+    await tester.pumpAndSettle();
+
+    expect(find.text('SO-WALKIN-01'), findsOneWidget);
+    expect(find.text('SO-APP-01'), findsNothing);
+
+    // Switch to Monthly tab and verify mobile layout has zero exceptions
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.tap(find.byKey(const Key('tab_monthly_reports')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('monthly_channel_mix_card')), findsOneWidget);
+    expect(
+      find.byKey(const Key('monthly_payment_channel_card')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

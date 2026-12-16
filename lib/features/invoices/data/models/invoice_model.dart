@@ -299,6 +299,7 @@ class PaymentModel {
     required this.amountCents,
     required this.paymentMethod,
     this.paymentStatus = PaymentStatus.completed,
+    this.paymentChannel,
     this.referenceNumber,
     this.cashTenderedCents,
     this.changeGivenCents = 0,
@@ -313,6 +314,7 @@ class PaymentModel {
   final int amountCents;
   final PaymentMethod paymentMethod;
   final PaymentStatus paymentStatus;
+  final String? paymentChannel;
   final String? referenceNumber;
   final int? cashTenderedCents;
   final int changeGivenCents;
@@ -328,6 +330,7 @@ class PaymentModel {
       amountCents: (json['amount_cents'] as num?)?.toInt() ?? 0,
       paymentMethod: PaymentMethod.fromString(json['payment_method'] as String?),
       paymentStatus: PaymentStatus.fromString(json['payment_status'] as String?),
+      paymentChannel: json['payment_channel'] as String?,
       referenceNumber: json['reference_number'] as String?,
       cashTenderedCents: (json['cash_tendered_cents'] as num?)?.toInt(),
       changeGivenCents: (json['change_given_cents'] as num?)?.toInt() ?? 0,
@@ -347,6 +350,7 @@ class PaymentModel {
       'amount_cents': amountCents,
       'payment_method': paymentMethod.toDbString(),
       'payment_status': paymentStatus.toDbString(),
+      if (paymentChannel != null) 'payment_channel': paymentChannel,
       if (referenceNumber != null) 'reference_number': referenceNumber,
       if (cashTenderedCents != null) 'cash_tendered_cents': cashTenderedCents,
       'change_given_cents': changeGivenCents,
@@ -362,6 +366,7 @@ class PaymentModel {
     int? amountCents,
     PaymentMethod? paymentMethod,
     PaymentStatus? paymentStatus,
+    String? paymentChannel,
     String? referenceNumber,
     int? cashTenderedCents,
     int? changeGivenCents,
@@ -376,6 +381,7 @@ class PaymentModel {
       amountCents: amountCents ?? this.amountCents,
       paymentMethod: paymentMethod ?? this.paymentMethod,
       paymentStatus: paymentStatus ?? this.paymentStatus,
+      paymentChannel: paymentChannel ?? this.paymentChannel,
       referenceNumber: referenceNumber ?? this.referenceNumber,
       cashTenderedCents: cashTenderedCents ?? this.cashTenderedCents,
       changeGivenCents: changeGivenCents ?? this.changeGivenCents,
@@ -414,6 +420,8 @@ class InvoiceModel {
     this.payments = const [],
     this.customerName,
     this.customerPhone,
+    this.customerIsGuest,
+    this.customerHasAppAccount,
     this.vehiclePlate,
     this.vehicleModel,
     this.orderNumber,
@@ -445,9 +453,23 @@ class InvoiceModel {
   final List<PaymentModel> payments;
   final String? customerName;
   final String? customerPhone;
+  final bool? customerIsGuest;
+  final bool? customerHasAppAccount;
   final String? vehiclePlate;
   final String? vehicleModel;
   final String? orderNumber;
+
+  /// Human-readable transaction channel label when customer metadata is loaded.
+  String? get channelLabel {
+    if (customerIsGuest == true) return 'Walk-in Counter';
+    if (payments.any((p) => p.paymentChannel == 'customer_app')) {
+      return 'Registered (App)';
+    }
+    if (customerIsGuest == false) {
+      return 'Registered (Counter)';
+    }
+    return null;
+  }
 
   // Financial helper calculations
   int get subtotalCents => subtotalLaborCents + subtotalPartsCents;
@@ -534,10 +556,19 @@ class InvoiceModel {
 
     String? customerName;
     String? customerPhone;
+    bool? customerIsGuest;
+    bool? customerHasAppAccount;
     if (json['customers'] is Map) {
       final cust = json['customers'] as Map<String, dynamic>;
       customerName = cust['full_name'] as String?;
       customerPhone = cust['phone_number'] as String?;
+      if (cust['is_guest'] is bool) {
+        customerIsGuest = cust['is_guest'] as bool;
+      }
+      if (cust.containsKey('profile_id')) {
+        customerHasAppAccount =
+            cust['profile_id'] != null && customerIsGuest != true;
+      }
     }
 
     String? orderNumber;
@@ -591,6 +622,8 @@ class InvoiceModel {
       payments: parsedPayments,
       customerName: customerName,
       customerPhone: customerPhone,
+      customerIsGuest: customerIsGuest,
+      customerHasAppAccount: customerHasAppAccount,
       vehiclePlate: vehiclePlate,
       vehicleModel: vehicleModel,
       orderNumber: orderNumber,
@@ -644,6 +677,8 @@ class InvoiceModel {
     List<PaymentModel>? payments,
     String? customerName,
     String? customerPhone,
+    bool? customerIsGuest,
+    bool? customerHasAppAccount,
     String? vehiclePlate,
     String? vehicleModel,
     String? orderNumber,
@@ -673,6 +708,8 @@ class InvoiceModel {
       payments: payments ?? this.payments,
       customerName: customerName ?? this.customerName,
       customerPhone: customerPhone ?? this.customerPhone,
+      customerIsGuest: customerIsGuest ?? this.customerIsGuest,
+      customerHasAppAccount: customerHasAppAccount ?? this.customerHasAppAccount,
       vehiclePlate: vehiclePlate ?? this.vehiclePlate,
       vehicleModel: vehicleModel ?? this.vehicleModel,
       orderNumber: orderNumber ?? this.orderNumber,

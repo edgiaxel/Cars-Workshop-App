@@ -93,7 +93,9 @@ class InvoiceRepository implements IInvoiceRepository {
       id,
       full_name,
       phone_number,
-      email
+      email,
+      is_guest,
+      profile_id
     )
   ''';
 

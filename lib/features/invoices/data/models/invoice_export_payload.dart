@@ -348,6 +348,10 @@ class InvoiceExportPayload {
     this.partItems = const [],
     this.payments = const [],
     this.paymentMethodLabel = 'TEMPO',
+    this.transactionChannel = '',
+    this.isGuestCustomer = false,
+    this.authorizationChannel,
+    this.paymentChannel,
     this.nextServiceDueDate,
     this.nextServiceDueMileage = 0,
   }) : subtotalCents = subtotalCents ?? (subtotalLaborCents + subtotalPartsCents);
@@ -410,8 +414,26 @@ class InvoiceExportPayload {
   final List<ExportPartLine> partItems;
   final List<ExportPaymentLine> payments;
   final String paymentMethodLabel;
+  final String transactionChannel;
+  final bool isGuestCustomer;
+  final String? authorizationChannel;
+  final String? paymentChannel;
   final DateTime? nextServiceDueDate;
   final int nextServiceDueMileage;
+
+  /// Human-readable channel printed on receipts when populated by the export RPC.
+  String get transactionChannelLabel {
+    switch (transactionChannel) {
+      case 'walk_in':
+        return 'Walk-in (Admin Counter)';
+      case 'registered_admin':
+        return 'Registered (Admin Counter)';
+      case 'registered_app':
+        return 'Registered (Customer App)';
+      default:
+        return '';
+    }
+  }
 
   String get vehicleUnit {
     final combined = '$brand $model'.trim();
@@ -544,6 +566,10 @@ class InvoiceExportPayload {
           .toList(growable: false),
       paymentMethodLabel:
           ((json['payment_method_label'] as String?) ?? 'TEMPO').toUpperCase(),
+      transactionChannel: (json['transaction_channel'] as String?) ?? '',
+      isGuestCustomer: (customerMap['is_guest'] as bool?) ?? false,
+      authorizationChannel: json['authorization_channel'] as String?,
+      paymentChannel: json['payment_channel'] as String?,
       nextServiceDueDate: _parseNullableDateTime(nextServiceMap['due_date']),
       nextServiceDueMileage: _parseInt(nextServiceMap['due_mileage']),
     );
@@ -614,6 +640,11 @@ class InvoiceExportPayload {
       'part_items': partItems.map((e) => e.toJson()).toList(growable: false),
       'payments': payments.map((e) => e.toJson()).toList(growable: false),
       'payment_method_label': paymentMethodLabel,
+      if (transactionChannel.isNotEmpty)
+        'transaction_channel': transactionChannel,
+      if (authorizationChannel != null)
+        'authorization_channel': authorizationChannel,
+      if (paymentChannel != null) 'payment_channel': paymentChannel,
       'next_service': {
         'due_date': nextServiceDueDate?.toIso8601String().substring(0, 10),
         'due_mileage': nextServiceDueMileage,

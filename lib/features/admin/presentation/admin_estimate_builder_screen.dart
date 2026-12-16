@@ -1,13 +1,15 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pitmate/app/router/route_paths.dart';
 import 'package:pitmate/app/theme/app_colors.dart';
 import 'package:pitmate/app/theme/app_spacing.dart';
 import 'package:pitmate/app/theme/app_typography.dart';
+import 'package:pitmate/features/admin/presentation/widgets/admin_estimate_builder_cards.dart';
+import 'package:pitmate/features/admin/presentation/widgets/admin_estimate_builder_dialogs.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_notifier.dart';
 import 'package:pitmate/features/auth/presentation/providers/auth_state.dart';
+import 'package:pitmate/features/estimates/data/models/estimate_authorization_model.dart';
 import 'package:pitmate/features/estimates/data/models/estimate_item_model.dart';
 import 'package:pitmate/features/estimates/data/models/estimate_model.dart';
 import 'package:pitmate/features/estimates/data/repositories/estimate_repository.dart';
@@ -17,10 +19,14 @@ import 'package:pitmate/features/service_templates/models/service_template_model
 import 'package:pitmate/shared/navigation/role_navigation.dart';
 import 'package:pitmate/shared/widgets/pit_card.dart';
 import 'package:pitmate/shared/widgets/responsive_role_scaffold.dart';
-import 'package:pitmate/shared/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// Admin Estimate Builder Screen (UI-A09).
+/// Admin Estimate Builder Screen for composing, saving, and publishing service estimates.
+///
+/// Data flow: `_loadLiveOrderAndEstimate` loads workshop settings (tax/discount
+/// caps), eligible service orders, telemetry, inspection findings, linked service
+/// templates, and existing estimate drafts, then calculates integer-cent totals
+/// via `EstimateModel` and delegates card rendering to `admin_estimate_builder_cards.dart`.
 class AdminEstimateBuilderScreen extends ConsumerStatefulWidget {
   const AdminEstimateBuilderScreen({
     super.key,
@@ -31,6 +37,8 @@ class AdminEstimateBuilderScreen extends ConsumerStatefulWidget {
     this.initialFindings,
     this.initialOrderInfo,
     this.initialEligibleOrders,
+    this.initialPendingEstimates,
+    this.initialCustomerIsGuest,
     this.templateRepository,
   });
 
@@ -41,6 +49,8 @@ class AdminEstimateBuilderScreen extends ConsumerStatefulWidget {
   final List<Map<String, dynamic>>? initialFindings;
   final Map<String, dynamic>? initialOrderInfo;
   final List<Map<String, dynamic>>? initialEligibleOrders;
+  final List<Map<String, dynamic>>? initialPendingEstimates;
+  final bool? initialCustomerIsGuest;
   final IServiceTemplateRepository? templateRepository;
 
   static const Set<String> eligibleNewEstimateOrderStatuses = {
@@ -105,12 +115,15 @@ class _AdminEstimateBuilderScreenState
   double _maxDiscountPercent = 10.0;
 
   List<Map<String, dynamic>> _eligibleOrders = [];
+  List<Map<String, dynamic>> _pendingApprovalEstimates = [];
   String? _selectedOrderId;
   String? _inspectionId;
   String? _serviceTemplateId;
   ServiceTemplateModel? _linkedTemplate;
+  EstimateAuthorizationModel? _latestAuthorization;
+  bool? _isWalkInGuest;
+  bool? _customerHasAppAccount;
 
-  // Order telemetry fields populated strictly from database summary
   String _orderNumber = 'Pending';
   String _customerName = 'Customer';
   String _customerPhone = '-';
@@ -140,6 +153,15 @@ class _AdminEstimateBuilderScreenState
   void initState() {
     super.initState();
     _initEstimate();
+    if (widget.initialPendingEstimates != null) {
+      _pendingApprovalEstimates = List<Map<String, dynamic>>.from(
+        widget.initialPendingEstimates!,
+      );
+    }
+    if (widget.initialCustomerIsGuest != null) {
+      _isWalkInGuest = widget.initialCustomerIsGuest;
+      _customerHasAppAccount = !widget.initialCustomerIsGuest!;
+    }
     if (widget.initialEligibleOrders != null) {
       _eligibleOrders = AdminEstimateBuilderScreen.filterEligibleOrders(
         widget.initialEligibleOrders!,
@@ -166,8 +188,8 @@ class _AdminEstimateBuilderScreenState
     if (widget.templateRepository == null && _tryGetClient() == null) {
       return;
     }
-    final IServiceTemplateRepository repo =
-        widget.templateRepository ?? ref.read(serviceTemplateRepositoryProvider);
+    final IServiceTemplateRepository repo = widget.templateRepository ??
+        ref.read(serviceTemplateRepositoryProvider);
     final res = await repo.fetchTemplateById(templateId);
     if (!mounted) return;
     res.when(
@@ -202,6 +224,12 @@ class _AdminEstimateBuilderScreenState
         _odometerKm = (info['odometer'] as int?) ?? _odometerKm;
         _complaint = (info['complaint'] as String?) ?? _complaint;
         _serviceTemplateId = info['service_template_id'] as String?;
+        if (info['is_guest'] is bool) {
+          _isWalkInGuest = info['is_guest'] as bool;
+        }
+        if (info['has_app_account'] is bool) {
+          _customerHasAppAccount = info['has_app_account'] as bool;
+        }
       }
     } else {
       _selectedOrderId = widget.serviceOrderId;
@@ -294,14 +322,54 @@ class _AdminEstimateBuilderScreenState
     );
   }
 
-  Future<void> _loadLiveOrderAndEstimate({String? overrideOrderId}) async {
+  Future<List<Map<String, dynamic>>> _loadPendingApprovalEstimates(
+    SupabaseClient client,
+  ) async {
+    try {
+      final resp = await client
+          .from('estimates')
+          .select('''
+            id, service_order_id, revision_number, total_cents, is_supplementary, updated_at,
+            service_orders(
+              id, order_number, status,
+              customers(full_name, phone_number, is_guest, profile_id),
+              vehicles(license_plate, make, model)
+            )
+          ''')
+          .eq('status', 'sent')
+          .order('updated_at', ascending: false);
+      return List<Map<String, dynamic>>.from(resp as List);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _loadLatestAuthorization(
+    IEstimateRepository repo,
+    String estimateId,
+  ) async {
+    if (estimateId.isEmpty) {
+      _latestAuthorization = null;
+      return;
+    }
+    final res = await repo.fetchAuthorizations(estimateId);
+    res.when(
+      success: (list) {
+        if (mounted) {
+          _latestAuthorization = list.isNotEmpty ? list.first : null;
+        }
+      },
+      failure: (_) {},
+    );
+  }
+
+  Future<void> _loadLiveOrderAndEstimate({
+    String? overrideOrderId,
+    String? overrideEstimateId,
+  }) async {
     final client = _tryGetClient();
     if (client == null) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
+      if (mounted) setState(() => _isLoading = false);
       return;
     }
 
@@ -314,11 +382,15 @@ class _AdminEstimateBuilderScreenState
       await _loadWorkshopSettings(client);
       final repo = ref.read(estimateRepositoryProvider);
 
+      if (widget.initialPendingEstimates == null) {
+        _pendingApprovalEstimates = await _loadPendingApprovalEstimates(client);
+      }
+
       EstimateModel? preloadedEstimateById;
-      if (overrideOrderId == null &&
-          widget.estimateId != null &&
-          widget.estimateId!.isNotEmpty) {
-        final byIdRes = await repo.fetchEstimateById(widget.estimateId!);
+      final targetEstId = overrideEstimateId ??
+          (overrideOrderId == null ? widget.estimateId : null);
+      if (targetEstId != null && targetEstId.isNotEmpty) {
+        final byIdRes = await repo.fetchEstimateById(targetEstId);
         byIdRes.when(
           success: (est) => preloadedEstimateById = est,
           failure: (err) => _errorMessage = err.message,
@@ -362,9 +434,8 @@ class _AdminEstimateBuilderScreenState
 
             Map<String, dynamic>? latestInspection;
             if (inspections.isNotEmpty) {
-              final typed = inspections
-                  .whereType<Map<String, dynamic>>()
-                  .toList();
+              final typed =
+                  inspections.whereType<Map<String, dynamic>>().toList();
               latestInspection = typed.firstWhere(
                 (i) => i['status'] == 'completed',
                 orElse: () => typed.first,
@@ -379,8 +450,7 @@ class _AdminEstimateBuilderScreenState
               for (final f in rawFindings.whereType<Map<String, dynamic>>()) {
                 final itemName = (f['item_name'] as String?) ?? 'Item';
                 final cat = ((f['category'] as String?) ?? '').toLowerCase();
-                final action =
-                    (f['recommended_action'] as String?) ?? '';
+                final action = (f['recommended_action'] as String?) ?? '';
                 final suggestedType = (action.toLowerCase().contains('service') ||
                         action.toLowerCase().contains('bleed') ||
                         cat.contains('powertrain'))
@@ -391,9 +461,11 @@ class _AdminEstimateBuilderScreenState
                   'item_name': itemName,
                   'condition': (f['condition'] as String?) ?? 'fair',
                   'severity': (f['severity'] as String?) ?? 'low',
-                  'notes': (f['notes'] as String?) ?? 'Recorded during vehicle inspection.',
-                  'recommended_action':
-                      action.isNotEmpty ? action : 'Inspect / service $itemName',
+                  'notes': (f['notes'] as String?) ??
+                      'Recorded during vehicle inspection.',
+                  'recommended_action': action.isNotEmpty
+                      ? action
+                      : 'Inspect / service $itemName',
                   'suggested_type': suggestedType,
                   'suggested_price_cents': 0,
                 });
@@ -403,6 +475,9 @@ class _AdminEstimateBuilderScreenState
             _orderNumber = (orderData['order_number'] as String?) ?? orderId;
             _customerName = (cust?['full_name'] as String?) ?? 'Customer';
             _customerPhone = (cust?['phone_number'] as String?) ?? '-';
+            _isWalkInGuest = (cust?['is_guest'] as bool?) ?? false;
+            _customerHasAppAccount =
+                !(_isWalkInGuest ?? false) && cust?['profile_id'] != null;
             if (veh != null) {
               _vehicleDisplay =
                   '${veh['make'] ?? ''} ${veh['model'] ?? ''}'.trim();
@@ -464,6 +539,7 @@ class _AdminEstimateBuilderScreenState
             _errorMessage = err.message;
           },
         );
+        await _loadLatestAuthorization(repo, preloadedEstimateById!.id);
       } else if (widget.initialEstimate == null || overrideOrderId != null) {
         final estResult = await repo.fetchEstimateByOrderId(orderId);
         await estResult.when(
@@ -487,7 +563,9 @@ class _AdminEstimateBuilderScreenState
                   _errorMessage = err.message;
                 },
               );
+              await _loadLatestAuthorization(repo, existingEst.id);
             } else if (mounted) {
+              _latestAuthorization = null;
               _estimate = EstimateModel(
                 id: '',
                 serviceOrderId: orderId,
@@ -555,9 +633,7 @@ class _AdminEstimateBuilderScreenState
       isOptional: false,
     );
 
-    setState(() {
-      _items.add(newItem);
-    });
+    setState(() => _items.add(newItem));
     _recalculateTotals();
   }
 
@@ -600,9 +676,7 @@ class _AdminEstimateBuilderScreenState
     }
 
     if (appended.isNotEmpty) {
-      setState(() {
-        _items.addAll(appended);
-      });
+      setState(() => _items.addAll(appended));
       _recalculateTotals();
     }
 
@@ -622,9 +696,7 @@ class _AdminEstimateBuilderScreenState
 
   void _removeItem(int index) {
     if (!_isEditable || index < 0 || index >= _items.length) return;
-    setState(() {
-      _items.removeAt(index);
-    });
+    setState(() => _items.removeAt(index));
     _recalculateTotals();
   }
 
@@ -720,17 +792,13 @@ class _AdminEstimateBuilderScreenState
         },
         failure: (err) {
           if (mounted) {
-            setState(() {
-              _errorMessage = err.message;
-            });
+            setState(() => _errorMessage = err.message);
           }
         },
       );
     } catch (e) {
       if (mounted) {
-        setState(() {
-          _errorMessage = 'Failed to save draft: $e';
-        });
+        setState(() => _errorMessage = 'Failed to save draft: $e');
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -775,21 +843,224 @@ class _AdminEstimateBuilderScreenState
               }
             },
             failure: (err) {
-              if (mounted) {
-                setState(() => _errorMessage = err.message);
-              }
+              if (mounted) setState(() => _errorMessage = err.message);
             },
           );
         },
         failure: (err) {
-          if (mounted) {
-            setState(() => _errorMessage = err.message);
-          }
+          if (mounted) setState(() => _errorMessage = err.message);
         },
       );
     } catch (e) {
       if (mounted) {
         setState(() => _errorMessage = 'Failed to publish: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  /// Resolves real database UUIDs for [_items] so `authorize_estimate_items` never receives client `temp-` IDs.
+  Future<List<EstimateItemModel>> _resolvePersistedItems(
+    IEstimateRepository repo,
+    String estimateId,
+  ) async {
+    final res = await repo.fetchEstimateItems(estimateId);
+    final persisted = res.dataOrNull ?? const <EstimateItemModel>[];
+    if (persisted.isNotEmpty) {
+      return persisted;
+    }
+    return _items;
+  }
+
+  Future<void> _approveAtCounter() async {
+    if (_isLoading) return;
+    if (_isEditable) {
+      _recalculateTotals();
+      final validationErr = _validateBeforePersist();
+      if (validationErr != null) {
+        setState(() => _errorMessage = validationErr);
+        return;
+      }
+    }
+    if (_items.isEmpty) {
+      setState(() {
+        _errorMessage = 'Cannot authorize an estimate without line items.';
+      });
+      return;
+    }
+
+    final result = await showDialog<CounterAuthorizationResult>(
+      context: context,
+      builder: (_) => AdminCounterAuthorizationDialog(
+        customerName: _customerName,
+        isWalkInGuest: _isWalkInGuest ?? false,
+        items: _items,
+        taxPercent: _taxPercent,
+        discountCents: _estimate.discountCents,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _successMessage = null;
+    });
+
+    try {
+      final repo = ref.read(estimateRepositoryProvider);
+      var targetEstimate = _estimate;
+
+      if (targetEstimate.id.isEmpty ||
+          targetEstimate.status == EstimateStatus.draft) {
+        final draftRes = await repo.createEstimateDraft(targetEstimate, _items);
+        if (draftRes.isFailure) {
+          throw StateError(draftRes.exceptionOrNull!.message);
+        }
+        final saved = draftRes.dataOrNull!;
+        final pubRes = await repo.publishEstimate(saved.id);
+        if (pubRes.isFailure) {
+          throw StateError(pubRes.exceptionOrNull!.message);
+        }
+        targetEstimate = pubRes.dataOrNull!;
+      } else if (targetEstimate.status != EstimateStatus.sent) {
+        throw StateError(
+          'Estimate is ${targetEstimate.status.displayName} and cannot be counter-approved.',
+        );
+      }
+
+      final persistedItems =
+          await _resolvePersistedItems(repo, targetEstimate.id);
+      final approvedIds = <String>[];
+      final rejectedIds = <String>[];
+
+      for (var i = 0; i < persistedItems.length; i++) {
+        if (result.approvedIndices.contains(i)) {
+          approvedIds.add(persistedItems[i].id);
+        } else {
+          rejectedIds.add(persistedItems[i].id);
+        }
+      }
+
+      final authRes = await repo.authorizeEstimateItems(
+        targetEstimate.id,
+        approvedItemIds: approvedIds,
+        rejectedItemIds: rejectedIds,
+        notes: result.notes,
+        preferredPaymentMethod: result.preferredPaymentMethod,
+      );
+      if (authRes.isFailure) {
+        throw StateError(authRes.exceptionOrNull!.message);
+      }
+
+      final authorizedEstimate = authRes.dataOrNull!;
+      final refreshedItems =
+          await _resolvePersistedItems(repo, authorizedEstimate.id);
+      await _loadLatestAuthorization(repo, authorizedEstimate.id);
+
+      final client = _tryGetClient();
+      if (client != null && widget.initialPendingEstimates == null) {
+        _pendingApprovalEstimates = await _loadPendingApprovalEstimates(client);
+      }
+      _latestAuthorization ??= EstimateAuthorizationModel(
+        id: 'local-counter-auth',
+        estimateId: authorizedEstimate.id,
+        authorizedBy: client?.auth.currentUser?.id ?? 'admin',
+        status: authorizedEstimate.status,
+        notes: result.notes,
+        authorizationChannel: 'admin_counter',
+        preferredPaymentMethod: result.preferredPaymentMethod,
+        authorizedAt: DateTime.now(),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _estimate = authorizedEstimate;
+        _items = refreshedItems;
+        _successMessage =
+            'Estimate authorized at Admin Counter. Ready for Workshop Dispatch.';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Estimate authorized at Admin Counter. Ready for Workshop Dispatch.',
+          ),
+          backgroundColor: AppColors.success,
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'Failed to approve at counter: ${e.toString().replaceAll('Bad state: ', '')}',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _declineAtCounter() async {
+    if (_isLoading || _estimate.status != EstimateStatus.sent) return;
+
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (_) => AdminCounterDeclineDialog(customerName: _customerName),
+    );
+    if (reason == null || !mounted) return;
+
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _successMessage = null;
+    });
+
+    try {
+      final repo = ref.read(estimateRepositoryProvider);
+      final persistedItems = await _resolvePersistedItems(repo, _estimate.id);
+      final allItemIds = persistedItems.map((i) => i.id).toList();
+
+      final res = await repo.authorizeEstimateItems(
+        _estimate.id,
+        approvedItemIds: const [],
+        rejectedItemIds: allItemIds,
+        notes: reason,
+      );
+      if (res.isFailure) {
+        throw StateError(res.exceptionOrNull!.message);
+      }
+
+      final declined = res.dataOrNull!;
+      final refreshedItems = await _resolvePersistedItems(repo, declined.id);
+      await _loadLatestAuthorization(repo, declined.id);
+
+      final client = _tryGetClient();
+      if (client != null && widget.initialPendingEstimates == null) {
+        _pendingApprovalEstimates = await _loadPendingApprovalEstimates(client);
+      }
+      _latestAuthorization ??= EstimateAuthorizationModel(
+        id: 'local-counter-decline',
+        estimateId: declined.id,
+        authorizedBy: client?.auth.currentUser?.id ?? 'admin',
+        status: declined.status,
+        notes: reason,
+        authorizationChannel: 'admin_counter',
+        authorizedAt: DateTime.now(),
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _estimate = declined;
+        _items = refreshedItems;
+        _successMessage = 'Customer decline recorded at Admin Counter.';
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _errorMessage =
+              'Failed to record counter decline: ${e.toString().replaceAll('Bad state: ', '')}',
+        );
       }
     } finally {
       if (mounted) setState(() => _isLoading = false);
@@ -803,10 +1074,10 @@ class _AdminEstimateBuilderScreenState
         isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
     final mutedColor =
         isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight;
-    final borderColor = isDark ? AppColors.borderDark : AppColors.borderLight;
     final auth = ref.watch(authNotifierProvider);
     final userName =
         auth is AuthAuthenticated ? auth.userProfile.fullName : 'User';
+    final orderId = _selectedOrderId ?? widget.serviceOrderId ?? '';
 
     return ResponsiveRoleScaffold(
       roleTitle: 'Estimate Builder',
@@ -853,60 +1124,80 @@ class _AdminEstimateBuilderScreenState
             )
           : !_hasActiveOrder
               ? Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: AppSpacing.p24,
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: PitCard(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.request_quote_outlined,
-                              size: 48,
-                              color: AppColors.textMutedDark,
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              'No service orders awaiting an estimate',
-                              style: AppTypography.headlineSmall(
-                                color: textColor,
+                      constraints: const BoxConstraints(maxWidth: 680),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_pendingApprovalEstimates.isNotEmpty) ...[
+                            EstimatePendingApprovalsCard(
+                              pendingEstimates: _pendingApprovalEstimates,
+                              selectedEstimateId: _currentEstimate?.id,
+                              onSelectEstimate: (estId) =>
+                                  _loadLiveOrderAndEstimate(
+                                overrideEstimateId: estId,
                               ),
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Complete a vehicle inspection first, then create an estimate from Inspection Review or select the order here.',
-                              textAlign: TextAlign.center,
-                              style: AppTypography.bodyMedium(color: mutedColor),
-                            ),
-                            const SizedBox(height: 18),
-                            Wrap(
-                              spacing: 12,
-                              runSpacing: 8,
-                              alignment: WrapAlignment.center,
+                            const SizedBox(height: 16),
+                          ],
+                          PitCard(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                OutlinedButton.icon(
-                                  onPressed: () => _loadLiveOrderAndEstimate(),
-                                  icon: const Icon(Icons.refresh, size: 18),
-                                  label: const Text('REFRESH'),
+                                const Icon(
+                                  Icons.request_quote_outlined,
+                                  size: 48,
+                                  color: AppColors.textMutedDark,
                                 ),
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppColors.racingRed,
-                                    foregroundColor: Colors.white,
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No service orders awaiting an estimate',
+                                  style: AppTypography.headlineSmall(
+                                    color: textColor,
                                   ),
-                                  onPressed: () => context
-                                      .go(RoutePaths.adminInspectionReview),
-                                  icon: const Icon(
-                                    Icons.fact_check_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('GO TO INSPECTION REVIEW'),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Complete a vehicle inspection first, then create an estimate from Inspection Review or select the order here.',
+                                  textAlign: TextAlign.center,
+                                  style:
+                                      AppTypography.bodyMedium(color: mutedColor),
+                                ),
+                                const SizedBox(height: 18),
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 8,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      onPressed: () =>
+                                          _loadLiveOrderAndEstimate(),
+                                      icon: const Icon(Icons.refresh, size: 18),
+                                      label: const Text('REFRESH'),
+                                    ),
+                                    ElevatedButton.icon(
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor: AppColors.racingRed,
+                                        foregroundColor: Colors.white,
+                                      ),
+                                      onPressed: () => context.go(
+                                          RoutePaths.adminInspectionReview),
+                                      icon: const Icon(
+                                        Icons.fact_check_outlined,
+                                        size: 18,
+                                      ),
+                                      label: const Text(
+                                          'GO TO INSPECTION REVIEW'),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -916,123 +1207,145 @@ class _AdminEstimateBuilderScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (_eligibleOrders.length > 1) ...[
-                        _buildOrderSelectorCard(textColor, mutedColor),
+                      if (_pendingApprovalEstimates.isNotEmpty) ...[
+                        EstimatePendingApprovalsCard(
+                          pendingEstimates: _pendingApprovalEstimates,
+                          selectedEstimateId: _currentEstimate?.id,
+                          onSelectEstimate: (estId) =>
+                              _loadLiveOrderAndEstimate(
+                            overrideEstimateId: estId,
+                          ),
+                        ),
                         const SizedBox(height: 16),
                       ],
-                      _buildHeaderBanner(
-                        context,
-                        isDark,
-                        textColor,
-                        mutedColor,
+                      if (_eligibleOrders.length > 1) ...[
+                        EstimateOrderSelectorCard(
+                          eligibleOrders: _eligibleOrders,
+                          selectedOrderId: _selectedOrderId,
+                          onSelectOrder: (val) =>
+                              _loadLiveOrderAndEstimate(overrideOrderId: val),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                      EstimateHeaderBanner(
+                        estimate: _estimate,
+                        isEditable: _isEditable,
+                        isLoading: _isLoading,
+                        onSaveDraft: _saveDraft,
+                        onPublishEstimate: _publishEstimate,
+                        onApproveAtCounter: _approveAtCounter,
+                        isWalkInGuest: _isWalkInGuest ?? false,
                       ),
                       const SizedBox(height: 16),
                       if (_errorMessage != null) ...[
-                        Container(
+                        _FeedbackBanner(
                           key: const Key('estimate_builder_error_banner'),
-                          padding: AppSpacing.p12,
-                          decoration: BoxDecoration(
-                            color: AppColors.danger.withValues(alpha: 0.12),
-                            borderRadius: AppSpacing.roundedSmall,
-                            border: Border.all(
-                              color: AppColors.danger.withValues(alpha: 0.4),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.error_outline,
-                                color: AppColors.danger,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _errorMessage!,
-                                  style: AppTypography.bodyMedium(
-                                    color: AppColors.danger,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                          message: _errorMessage!,
+                          color: AppColors.danger,
+                          icon: Icons.error_outline,
                         ),
                         const SizedBox(height: 16),
                       ],
                       if (_successMessage != null) ...[
-                        Container(
+                        _FeedbackBanner(
                           key: const Key('estimate_builder_success_banner'),
-                          padding: AppSpacing.p12,
-                          decoration: BoxDecoration(
-                            color: AppColors.success.withValues(alpha: 0.12),
-                            borderRadius: AppSpacing.roundedSmall,
-                            border: Border.all(
-                              color: AppColors.success.withValues(alpha: 0.4),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.check_circle_outline,
-                                color: AppColors.success,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  _successMessage!,
-                                  style: AppTypography.bodyMedium(
-                                    color: AppColors.success,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                          message: _successMessage!,
+                          color: AppColors.success,
+                          icon: Icons.check_circle_outline,
                         ),
                         const SizedBox(height: 16),
                       ],
                       if (!_isEditable) ...[
-                        _buildReadOnlyBanner(
-                          context,
-                          isDark,
-                          textColor,
-                          mutedColor,
+                        EstimateReadOnlyBanner(
+                          status: _estimate.status,
+                          authorizationChannel:
+                              _latestAuthorization?.authorizationChannel,
+                          preferredPaymentMethod:
+                              _latestAuthorization?.preferredPaymentMethod,
+                          isWalkInGuest: _isWalkInGuest ?? false,
+                          isLoading: _isLoading,
+                          onApproveAtCounter:
+                              _estimate.status == EstimateStatus.sent
+                                  ? _approveAtCounter
+                                  : null,
+                          onDeclineAtCounter:
+                              _estimate.status == EstimateStatus.sent
+                                  ? _declineAtCounter
+                                  : null,
+                          onOpenWorkshopFloor: () {
+                            GoRouter.maybeOf(context)
+                                ?.go(RoutePaths.adminWorkshopFloor);
+                          },
+                          onOpenInspectionReview: () {
+                            final route = orderId.isNotEmpty
+                                ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
+                                : RoutePaths.adminInspectionReview;
+                            GoRouter.maybeOf(context)?.go(route);
+                          },
                         ),
                         const SizedBox(height: 16),
                       ],
-                      _buildOrderTelemetryCard(
-                        context,
-                        isDark,
-                        textColor,
-                        mutedColor,
-                        borderColor,
+                      EstimateOrderTelemetryCard(
+                        orderNumber: _orderNumber,
+                        customerName: _customerName,
+                        customerPhone: _customerPhone,
+                        vehicleDisplay: _vehicleDisplay,
+                        licensePlate: _licensePlate,
+                        odometerKm: _odometerKm,
+                        assignedBay: _assignedBay,
+                        complaint: _complaint,
+                        linkedTemplate: _linkedTemplate,
+                        isWalkInGuest: _isWalkInGuest,
+                        hasAppAccount: _customerHasAppAccount,
                       ),
                       const SizedBox(height: 16),
-                      _buildFindingsCard(
-                        context,
-                        isDark,
-                        textColor,
-                        mutedColor,
-                        borderColor,
+                      EstimateFindingsImportCard(
+                        findings: _findings,
+                        isEditable: _isEditable,
+                        onAddFromFinding: (finding) {
+                          _addItem(
+                            finding['suggested_type'] as EstimateItemType,
+                            finding['item_name'] as String,
+                            finding['suggested_price_cents'] as int?,
+                          );
+                        },
                       ),
                       const SizedBox(height: 16),
-                      _buildItemizedLinesCard(
-                        context,
-                        isDark,
-                        textColor,
-                        mutedColor,
-                        borderColor,
+                      EstimateItemizedLinesCard(
+                        items: _items,
+                        isEditable: _isEditable,
+                        linkedTemplate: _linkedTemplate,
+                        onAddItem: (type) => _addItem(type),
+                        onApplyTemplateLines: _applyTemplateLines,
+                        onChangeType: (index, newType) {
+                          setState(() {
+                            _items[index] =
+                                _items[index].copyWith(itemType: newType);
+                          });
+                        },
+                        onChangeDescription: _updateItemDescription,
+                        onRemoveItem: _removeItem,
+                        onChangeQuantity: _updateItemQuantity,
+                        onChangeUnitPrice: _updateItemUnitPrice,
+                        onToggleOptional: _toggleItemOptional,
                       ),
                       const SizedBox(height: 16),
-                      _buildFinancialSummarySection(
-                        context,
-                        isDark,
-                        textColor,
-                        mutedColor,
-                        borderColor,
+                      EstimateFinancialSummarySection(
+                        estimate: _estimate,
+                        taxPercent: _taxPercent,
+                        isEditable: _isEditable,
+                        notesController: _notesController,
+                        discountController: _discountController,
+                        onNotesChanged: (val) {
+                          if (!_isEditable) return;
+                          setState(() {
+                            _estimate = _estimate.copyWith(notes: val.trim());
+                          });
+                        },
+                        onDiscountChanged: _recalculateTotals,
                       ),
                       const SizedBox(height: 32),
-                      _buildBottomActionButtons(),
+                      if (_isEditable) _buildBottomActionButtons(),
                       const SizedBox(height: 24),
                     ],
                   ),
@@ -1040,1176 +1353,7 @@ class _AdminEstimateBuilderScreenState
     );
   }
 
-  Widget _buildOrderSelectorCard(Color textColor, Color mutedColor) {
-    final validValue = _eligibleOrders.any((o) => o['id'] == _selectedOrderId)
-        ? _selectedOrderId
-        : null;
-    return PitCard(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Icon(Icons.assignment_outlined, size: 18, color: mutedColor),
-          const SizedBox(width: 10),
-          Text(
-            'SERVICE ORDER',
-            style: AppTypography.labelSmall(
-              color: mutedColor,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                key: const Key('dropdown_estimate_order_selector'),
-                value: validValue,
-                isExpanded: true,
-                items: _eligibleOrders.map((o) {
-                  final id = o['id'] as String;
-                  final num = o['order_number'] as String? ?? id;
-                  final cust =
-                      (o['customers'] as Map?)?['full_name'] as String? ?? '';
-                  final plate =
-                      (o['vehicles'] as Map?)?['license_plate'] as String? ??
-                      '';
-                  final status = o['status'] as String? ?? '';
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(
-                      '$num • $cust ($plate) [$status]',
-                      style: AppTypography.bodyMedium(color: textColor),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  );
-                }).toList(),
-                onChanged: (val) {
-                  if (val != null) {
-                    _loadLiveOrderAndEstimate(overrideOrderId: val);
-                  }
-                },
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildHeaderBanner(
-    BuildContext context,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-  ) {
-    return PitCard(
-      padding: AppSpacing.p16,
-      accentBorderLeft: AppColors.racingRed,
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        spacing: 16,
-        runSpacing: 12,
-        children: [
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Text(
-                'ESTIMATE BUILDER',
-                style: AppTypography.headlineMedium(color: textColor),
-              ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppColors.racingRed.withValues(alpha: 0.12),
-                  borderRadius: AppSpacing.roundedSmall,
-                  border: Border.all(
-                    color: AppColors.racingRed.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Text(
-                  _estimate.revisionLabel.toUpperCase(),
-                  style: AppTypography.telemetrySmall(
-                    color: AppColors.racingRed,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              StatusBadge(
-                label: _estimate.status.displayName,
-                type: _getStatusBadgeType(_estimate.status),
-              ),
-              if (!_isEditable)
-                const StatusBadge(
-                  label: 'READ ONLY',
-                  type: StatusBadgeType.neutral,
-                  icon: Icons.lock_outline,
-                ),
-            ],
-          ),
-          if (_isEditable)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  key: const Key('btn_save_draft'),
-                  onPressed: _isLoading ? null : _saveDraft,
-                  icon: const Icon(Icons.save_outlined, size: 18),
-                  label: const Text('Save Draft'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(120, 48),
-                  ),
-                ),
-                ElevatedButton.icon(
-                  key: const Key('btn_publish_estimate'),
-                  onPressed: _isLoading ? null : _publishEstimate,
-                  icon: const Icon(Icons.send_rounded, size: 18),
-                  label: const Text('Publish to Customer'),
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(180, 48),
-                    backgroundColor: AppColors.racingRed,
-                    foregroundColor: Colors.white,
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReadOnlyBanner(
-    BuildContext context,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-  ) {
-    final status = _estimate.status;
-    final Color accentColor;
-    final String headline;
-    final String description;
-    final String ctaLabel;
-    final IconData ctaIcon;
-    final VoidCallback onCtaTap;
-
-    final orderId = _selectedOrderId ?? widget.serviceOrderId ?? '';
-
-    switch (status) {
-      case EstimateStatus.approved:
-        accentColor = AppColors.success;
-        headline = 'Approved by Customer - Ready for Workshop Dispatch';
-        description =
-            'This estimate is approved and locked against edits. Open Workshop Floor to dispatch repair operations.';
-        ctaLabel = 'OPEN WORKSHOP FLOOR';
-        ctaIcon = Icons.warehouse_outlined;
-        onCtaTap = () {
-          GoRouter.maybeOf(context)?.go(RoutePaths.adminWorkshopFloor);
-        };
-      case EstimateStatus.partiallyApproved:
-        accentColor = AppColors.info;
-        headline = 'Partially Approved by Customer - Ready for Workshop Dispatch';
-        description =
-            'Customer authorized selected items on this estimate. Editing is locked; open Workshop Floor to dispatch approved items.';
-        ctaLabel = 'OPEN WORKSHOP FLOOR';
-        ctaIcon = Icons.warehouse_outlined;
-        onCtaTap = () {
-          GoRouter.maybeOf(context)?.go(RoutePaths.adminWorkshopFloor);
-        };
-      case EstimateStatus.rejected:
-        accentColor = AppColors.danger;
-        headline = 'Declined by Customer - Estimate Closed';
-        description =
-            'Customer declined this estimate revision. Editing is locked; review inspection findings before issuing a new revision.';
-        ctaLabel = 'VIEW CUSTOMER ORDER';
-        ctaIcon = Icons.fact_check_outlined;
-        onCtaTap = () {
-          final route = orderId.isNotEmpty
-              ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
-              : RoutePaths.adminInspectionReview;
-          GoRouter.maybeOf(context)?.go(route);
-        };
-      case EstimateStatus.superseded:
-        accentColor = AppColors.textSecondaryLight;
-        headline = 'Superseded Revision - Read Only';
-        description =
-            'A newer estimate revision replaced this record. Editing is disabled.';
-        ctaLabel = 'VIEW CUSTOMER ORDER';
-        ctaIcon = Icons.fact_check_outlined;
-        onCtaTap = () {
-          final route = orderId.isNotEmpty
-              ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
-              : RoutePaths.adminInspectionReview;
-          GoRouter.maybeOf(context)?.go(route);
-        };
-      case EstimateStatus.sent:
-      case EstimateStatus.draft:
-        accentColor = AppColors.warning;
-        headline = 'Sent to Customer - Awaiting Authorization';
-        description =
-            'This estimate has been published to the customer and is locked while awaiting authorization.';
-        ctaLabel = 'VIEW CUSTOMER ORDER';
-        ctaIcon = Icons.fact_check_outlined;
-        onCtaTap = () {
-          final route = orderId.isNotEmpty
-              ? '${RoutePaths.adminInspectionReview}?orderId=$orderId'
-              : RoutePaths.adminInspectionReview;
-          GoRouter.maybeOf(context)?.go(route);
-        };
-    }
-
-    return PitCard(
-      key: const Key('banner_estimate_readonly'),
-      padding: AppSpacing.p16,
-      accentBorderLeft: accentColor,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.lock_outline, size: 20, color: accentColor),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  headline,
-                  style: AppTypography.labelLarge(
-                    color: accentColor,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            description,
-            style: AppTypography.bodySmall(color: mutedColor),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              ElevatedButton.icon(
-                key: const Key('btn_readonly_next_step'),
-                onPressed: onCtaTap,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: accentColor,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(44, 44),
-                  elevation: 0,
-                ),
-                icon: Icon(ctaIcon, size: 18),
-                label: Text(ctaLabel),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  StatusBadgeType _getStatusBadgeType(EstimateStatus status) {
-    switch (status) {
-      case EstimateStatus.draft:
-        return StatusBadgeType.neutral;
-      case EstimateStatus.sent:
-        return StatusBadgeType.warning;
-      case EstimateStatus.approved:
-        return StatusBadgeType.success;
-      case EstimateStatus.partiallyApproved:
-        return StatusBadgeType.info;
-      case EstimateStatus.rejected:
-        return StatusBadgeType.danger;
-      case EstimateStatus.superseded:
-        return StatusBadgeType.neutral;
-    }
-  }
-
-  Widget _buildOrderTelemetryCard(
-    BuildContext context,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-    Color borderColor,
-  ) {
-    return PitCard(
-      padding: AppSpacing.p16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.speed, size: 18, color: AppColors.racingRed),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'SERVICE ORDER TELEMETRY',
-                      style: AppTypography.labelLarge(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (_linkedTemplate != null)
-                    KeyedSubtree(
-                      key: const Key('badge_estimate_linked_template'),
-                      child: StatusBadge.info(
-                        _linkedTemplate!.name,
-                        icon: Icons.layers_outlined,
-                      ),
-                    ),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? AppColors.surfaceElevatedDark
-                          : AppColors.surfaceElevatedLight,
-                      borderRadius: AppSpacing.roundedSmall,
-                      border: Border.all(color: borderColor),
-                    ),
-                    child: Text(
-                      _orderNumber,
-                      style: AppTypography.telemetryMedium(
-                        color: AppColors.racingRed,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Divider(height: 24),
-          Wrap(
-            spacing: 24,
-            runSpacing: 12,
-            children: [
-              _buildTelemetryField(
-                'CUSTOMER',
-                _customerName,
-                Icons.person_outline,
-                mutedColor,
-                textColor,
-              ),
-              _buildTelemetryField(
-                'PHONE',
-                _customerPhone,
-                Icons.phone_outlined,
-                mutedColor,
-                textColor,
-              ),
-              _buildTelemetryField(
-                'VEHICLE',
-                _vehicleDisplay,
-                Icons.directions_car_outlined,
-                mutedColor,
-                textColor,
-              ),
-              _buildTelemetryField(
-                'PLATE',
-                _licensePlate,
-                Icons.badge_outlined,
-                mutedColor,
-                textColor,
-                isMono: true,
-              ),
-              _buildTelemetryField(
-                'ODOMETER',
-                '$_odometerKm KM',
-                Icons.timeline,
-                mutedColor,
-                textColor,
-                isMono: true,
-              ),
-              _buildTelemetryField(
-                'BAY',
-                _assignedBay,
-                Icons.warehouse_outlined,
-                mutedColor,
-                textColor,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Container(
-            padding: AppSpacing.p12,
-            decoration: BoxDecoration(
-              color: isDark
-                  ? AppColors.surfaceElevatedDark
-                  : AppColors.surfaceElevatedLight,
-              borderRadius: AppSpacing.roundedSmall,
-              border: Border.all(color: borderColor),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.report_problem_outlined,
-                  size: 16,
-                  color: AppColors.warning,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: RichText(
-                    text: TextSpan(
-                      text: 'Customer Complaint: ',
-                      style: AppTypography.bodySmall(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
-                      ),
-                      children: [
-                        TextSpan(
-                          text: _complaint,
-                          style: AppTypography.bodySmall(color: mutedColor),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTelemetryField(
-    String label,
-    String value,
-    IconData icon,
-    Color mutedColor,
-    Color textColor, {
-    bool isMono = false,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 13, color: mutedColor),
-            const SizedBox(width: 4),
-            Text(label, style: AppTypography.labelSmall(color: mutedColor)),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: isMono
-              ? AppTypography.telemetryMedium(
-                  color: textColor,
-                  fontWeight: FontWeight.w600,
-                )
-              : AppTypography.bodyMedium(
-                  color: textColor,
-                  fontWeight: FontWeight.w600,
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFindingsCard(
-    BuildContext context,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-    Color borderColor,
-  ) {
-    return PitCard(
-      padding: AppSpacing.p16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.health_and_safety_outlined,
-                    size: 18,
-                    color: AppColors.info,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'DIAGNOSTIC FINDINGS & INSPECTION SUMMARY',
-                      style: AppTypography.labelLarge(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                '${_findings.length} FINDINGS RECORDED',
-                style: AppTypography.telemetrySmall(color: mutedColor),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (_findings.isEmpty)
-            Text(
-              'No inspection findings imported for this order yet. Add parts or labor lines directly below.',
-              style: AppTypography.bodySmall(color: mutedColor),
-            )
-          else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _findings.length,
-              separatorBuilder: (context, index) => const SizedBox(height: 8),
-              itemBuilder: (context, index) {
-                final finding = _findings[index];
-                final severity = finding['severity'] as String? ?? 'low';
-                final badgeType = severity == 'urgent'
-                    ? StatusBadgeType.danger
-                    : (severity == 'medium'
-                        ? StatusBadgeType.warning
-                        : StatusBadgeType.info);
-
-                return Container(
-                  padding: AppSpacing.p12,
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? AppColors.surfaceElevatedDark
-                        : AppColors.surfaceElevatedLight,
-                    borderRadius: AppSpacing.roundedSmall,
-                    border: Border.all(color: borderColor),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      StatusBadge(
-                        label: severity.toUpperCase(),
-                        type: badgeType,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              finding['item_name'] as String,
-                              style: AppTypography.labelLarge(
-                                color: textColor,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              finding['notes'] as String,
-                              style: AppTypography.bodySmall(color: mutedColor),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Action: ${finding['recommended_action']}',
-                              style: AppTypography.bodySmall(
-                                color: AppColors.racingRed,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        key: Key('btn_add_finding_line_$index'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(110, 48),
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        icon: const Icon(Icons.add, size: 16),
-                        label: const Text('Add Line'),
-                        onPressed: _isEditable
-                            ? () {
-                                _addItem(
-                                  finding['suggested_type'] as EstimateItemType,
-                                  finding['item_name'] as String,
-                                  finding['suggested_price_cents'] as int?,
-                                );
-                              }
-                            : null,
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildItemizedLinesCard(
-    BuildContext context,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-    Color borderColor,
-  ) {
-    return PitCard(
-      padding: AppSpacing.p16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.list_alt,
-                    size: 18,
-                    color: AppColors.racingRed,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      'ITEMIZED LINES EDITOR',
-                      style: AppTypography.labelLarge(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  OutlinedButton.icon(
-                    key: const Key('btn_add_part'),
-                    onPressed:
-                        _isEditable ? () => _addItem(EstimateItemType.part) : null,
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('+ Part'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(88, 48),
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('btn_add_labor'),
-                    onPressed: _isEditable
-                        ? () => _addItem(EstimateItemType.labor)
-                        : null,
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('+ Labor'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(88, 48),
-                    ),
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('btn_add_package'),
-                    onPressed: _isEditable
-                        ? () => _addItem(EstimateItemType.package)
-                        : null,
-                    icon: const Icon(Icons.add, size: 16),
-                    label: const Text('+ Package'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(88, 48),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const Divider(height: 24),
-          if (_isEditable &&
-              _linkedTemplate != null &&
-              _linkedTemplate!.defaultEstimateItems.isNotEmpty) ...[
-            Container(
-              key: const Key('banner_apply_template_lines'),
-              padding: const EdgeInsets.all(12),
-              margin: const EdgeInsets.only(bottom: 14),
-              decoration: BoxDecoration(
-                color: AppColors.info.withValues(alpha: 0.10),
-                borderRadius: AppSpacing.roundedSmall,
-                border: Border.all(
-                  color: AppColors.info.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.layers_outlined,
-                        size: 18,
-                        color: AppColors.info,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          '${_linkedTemplate!.name}: ${_linkedTemplate!.defaultEstimateItems.length} standard line(s) available',
-                          style: AppTypography.bodySmall(
-                            color: textColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  OutlinedButton.icon(
-                    key: const Key('btn_apply_template_lines'),
-                    onPressed: _applyTemplateLines,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size(44, 44),
-                      foregroundColor: AppColors.info,
-                      side: const BorderSide(color: AppColors.info),
-                    ),
-                    icon: const Icon(Icons.playlist_add, size: 18),
-                    label: const Text('Apply Template Lines'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          if (_items.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 24),
-              child: Center(
-                child: Text(
-                  'No line items added yet. Click "+ Part" or "+ Labor" to create estimate lines.',
-                  style: AppTypography.bodyMedium(color: mutedColor),
-                ),
-              ),
-            )
-          else
-            ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _items.length,
-              separatorBuilder: (context, index) => const SizedBox(height: 12),
-              itemBuilder: (context, index) {
-                return _buildLineItemRow(
-                  context,
-                  index,
-                  isDark,
-                  textColor,
-                  mutedColor,
-                  borderColor,
-                );
-              },
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLineItemRow(
-    BuildContext context,
-    int index,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-    Color borderColor,
-  ) {
-    final item = _items[index];
-
-    return Container(
-      key: Key('estimate_item_row_$index'),
-      padding: AppSpacing.p12,
-      decoration: BoxDecoration(
-        color: isDark
-            ? AppColors.surfaceElevatedDark
-            : AppColors.surfaceElevatedLight,
-        borderRadius: AppSpacing.roundedSmall,
-        border: Border.all(
-          color: item.isOptional
-              ? AppColors.warning.withValues(alpha: 0.5)
-              : borderColor,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              DropdownButton<EstimateItemType>(
-                key: Key('item_type_dropdown_$index'),
-                value: item.itemType,
-                underline: const SizedBox(),
-                items: EstimateItemType.values.map((t) {
-                  return DropdownMenuItem(
-                    value: t,
-                    child: Text(
-                      t.displayName.toUpperCase(),
-                      style: AppTypography.labelMedium(
-                        color: textColor,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  );
-                }).toList(),
-                onChanged: _isEditable
-                    ? (newType) {
-                        if (newType != null) {
-                          setState(() {
-                            _items[index] = item.copyWith(itemType: newType);
-                          });
-                        }
-                      }
-                    : null,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextFormField(
-                  key: Key('item_desc_field_$index'),
-                  initialValue: item.description,
-                  enabled: _isEditable,
-                  readOnly: !_isEditable,
-                  decoration: InputDecoration(
-                    hintText: 'Item description or part SKU',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: AppSpacing.roundedSmall,
-                    ),
-                  ),
-                  style: AppTypography.bodyMedium(color: textColor),
-                  onChanged: (val) => _updateItemDescription(index, val),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton(
-                key: Key('btn_delete_item_$index'),
-                icon: Icon(
-                  Icons.delete_outline,
-                  size: 20,
-                  color: _isEditable ? AppColors.danger : mutedColor,
-                ),
-                tooltip: 'Delete Line',
-                onPressed: _isEditable ? () => _removeItem(index) : null,
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Container(
-                decoration: BoxDecoration(
-                  borderRadius: AppSpacing.roundedSmall,
-                  border: Border.all(color: borderColor),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      key: Key('btn_decrement_qty_$index'),
-                      icon: const Icon(Icons.remove, size: 16),
-                      tooltip: 'Decrease Quantity',
-                      onPressed: _isEditable
-                          ? () => _updateItemQuantity(index, -1)
-                          : null,
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Text(
-                        '${item.quantity}',
-                        key: Key('item_qty_text_$index'),
-                        style: AppTypography.telemetryMedium(
-                          color: textColor,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      key: Key('btn_increment_qty_$index'),
-                      icon: const Icon(Icons.add, size: 16),
-                      tooltip: 'Increase Quantity',
-                      onPressed: _isEditable
-                          ? () => _updateItemQuantity(index, 1)
-                          : null,
-                    ),
-                  ],
-                ),
-              ),
-              SizedBox(
-                width: 170,
-                child: TextFormField(
-                  key: Key('item_unit_price_field_$index'),
-                  initialValue:
-                      EstimateModel.centsToIdr(item.unitPriceCents).toString(),
-                  enabled: _isEditable,
-                  readOnly: !_isEditable,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: InputDecoration(
-                    prefixText: 'Rp ',
-                    labelText: 'Unit Price (IDR)',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: AppSpacing.roundedSmall,
-                    ),
-                  ),
-                  style: AppTypography.telemetryMedium(color: textColor),
-                  onChanged: (val) {
-                    final price = int.tryParse(val) ?? 0;
-                    _updateItemUnitPrice(index, price);
-                  },
-                ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    'LINE TOTAL',
-                    style: AppTypography.labelSmall(color: mutedColor),
-                  ),
-                  Text(
-                    item.formattedTotalPrice,
-                    key: Key('item_total_price_text_$index'),
-                    style: AppTypography.telemetryMedium(
-                      color: AppColors.racingRed,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-              Tooltip(
-                message: 'Mark as optional customer recommendation',
-                child: FilterChip(
-                  key: Key('item_optional_chip_$index'),
-                  label: const Text('OPTIONAL'),
-                  selected: item.isOptional,
-                  onSelected: _isEditable
-                      ? (val) => _toggleItemOptional(index, val)
-                      : null,
-                  selectedColor: AppColors.warning.withValues(alpha: 0.25),
-                  checkmarkColor: AppColors.warning,
-                  labelStyle: AppTypography.telemetrySmall(
-                    color: item.isOptional ? AppColors.warning : mutedColor,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFinancialSummarySection(
-    BuildContext context,
-    bool isDark,
-    Color textColor,
-    Color mutedColor,
-    Color borderColor,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        PitCard(
-          padding: AppSpacing.p16,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'WORKSHOP NOTES FOR CUSTOMER',
-                style: AppTypography.labelLarge(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                key: const Key('field_estimate_notes'),
-                controller: _notesController,
-                enabled: _isEditable,
-                readOnly: !_isEditable,
-                maxLines: 4,
-                decoration: InputDecoration(
-                  hintText:
-                      'Include warranties, turnaround timeframe, or technician recommendations...',
-                  border: OutlineInputBorder(
-                    borderRadius: AppSpacing.roundedSmall,
-                  ),
-                ),
-                style: AppTypography.bodyMedium(color: textColor),
-                onChanged: (val) {
-                  if (!_isEditable) return;
-                  setState(() {
-                    _estimate = _estimate.copyWith(notes: val.trim());
-                  });
-                },
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 16),
-        PitCard(
-          padding: AppSpacing.p16,
-          accentBorderLeft: AppColors.racingRed,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'FINANCIAL SUMMARY',
-                style: AppTypography.labelLarge(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const Divider(height: 20),
-              _buildSummaryRow(
-                'SUBTOTAL (EXCL. TAX)',
-                _estimate.formattedSubtotal,
-                textColor,
-                isMono: true,
-              ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      'DISCOUNT (IDR)',
-                      style: AppTypography.bodyMedium(color: mutedColor),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  SizedBox(
-                    width: 140,
-                    child: TextFormField(
-                      key: const Key('field_discount_input'),
-                      controller: _discountController,
-                      enabled: _isEditable,
-                      readOnly: !_isEditable,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      decoration: InputDecoration(
-                        prefixText: 'Rp ',
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 8,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: AppSpacing.roundedSmall,
-                        ),
-                      ),
-                      style: AppTypography.telemetryMedium(color: textColor),
-                      onChanged: (val) => _recalculateTotals(),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              _buildSummaryRow(
-                'PPN (${_taxPercent == _taxPercent.roundToDouble() ? _taxPercent.toStringAsFixed(0) : _taxPercent.toString()}% TAX AFTER DISCOUNT)',
-                _estimate.formattedTax,
-                isDark ? AppColors.infoDark : AppColors.info,
-                isMono: true,
-              ),
-              const Divider(height: 24),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Text(
-                      'GRAND TOTAL',
-                      style: AppTypography.headlineSmall(
-                        color: textColor,
-                      ).copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  Text(
-                    _estimate.formattedTotal,
-                    key: const Key('text_grand_total'),
-                    style: AppTypography.telemetryLarge(
-                      color: AppColors.racingRed,
-                      fontWeight: FontWeight.w700,
-                    ).copyWith(fontSize: 22),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildSummaryRow(
-    String label,
-    String value,
-    Color color, {
-    bool isMono = false,
-  }) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Text(label, style: AppTypography.bodyMedium(color: color)),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          value,
-          style: isMono
-              ? AppTypography.telemetryMedium(
-                  color: color,
-                  fontWeight: FontWeight.w600,
-                )
-              : AppTypography.bodyMedium(
-                  color: color,
-                  fontWeight: FontWeight.w600,
-                ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildBottomActionButtons() {
-    if (!_isEditable) {
-      return const SizedBox.shrink();
-    }
     return Wrap(
       alignment: WrapAlignment.end,
       spacing: 16,
@@ -2233,7 +1377,55 @@ class _AdminEstimateBuilderScreenState
             foregroundColor: Colors.white,
           ),
         ),
+        ElevatedButton.icon(
+          key: const Key('btn_bottom_approve_at_counter'),
+          onPressed: _isLoading ? null : _approveAtCounter,
+          icon: const Icon(Icons.verified_outlined, size: 20),
+          label: const Text('Approve at Counter'),
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(200, 52),
+            backgroundColor: AppColors.success,
+            foregroundColor: Colors.white,
+          ),
+        ),
       ],
+    );
+  }
+}
+
+class _FeedbackBanner extends StatelessWidget {
+  const _FeedbackBanner({
+    super.key,
+    required this.message,
+    required this.color,
+    required this.icon,
+  });
+
+  final String message;
+  final Color color;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: AppSpacing.p12,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: AppSpacing.roundedSmall,
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: color, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: AppTypography.bodyMedium(color: color),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -511,5 +511,34 @@ void main() {
 
       expect(find.textContaining('JPG export failed:'), findsOneWidget);
     });
+
+    testWidgets('prints transaction channel line when populated on export payload',
+        (tester) async {
+      tester.view.physicalSize = const Size(1000, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final payload = InvoiceExportPayload.fromJson({
+        ..._buildSamplePayload().toJson(),
+        'transaction_channel': 'walk_in',
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: PrintableInvoiceSheet(payload: payload),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Channel:', findRichText: true), findsOneWidget);
+      expect(
+        find.textContaining('Walk-in (Admin Counter)', findRichText: true),
+        findsOneWidget,
+      );
+    });
   });
 }

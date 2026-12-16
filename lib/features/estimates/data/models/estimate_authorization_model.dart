@@ -9,6 +9,8 @@ class EstimateAuthorizationModel {
     required this.status,
     this.signatureToken,
     this.notes,
+    this.authorizationChannel,
+    this.preferredPaymentMethod,
     required this.authorizedAt,
   });
 
@@ -18,7 +20,12 @@ class EstimateAuthorizationModel {
   final EstimateStatus status;
   final String? signatureToken;
   final String? notes;
+  final String? authorizationChannel;
+  final String? preferredPaymentMethod;
   final DateTime authorizedAt;
+
+  bool get isAdminCounter => authorizationChannel == 'admin_counter';
+  bool get isCustomerApp => authorizationChannel == 'customer_app';
 
   factory EstimateAuthorizationModel.fromJson(Map<String, dynamic> json) {
     return EstimateAuthorizationModel(
@@ -28,6 +35,10 @@ class EstimateAuthorizationModel {
       status: EstimateStatus.fromString(json['status'] as String?),
       signatureToken: (json['signature_token'] ?? json['signatureToken']) as String?,
       notes: json['notes'] as String?,
+      authorizationChannel:
+          (json['authorization_channel'] ?? json['authorizationChannel']) as String?,
+      preferredPaymentMethod:
+          (json['preferred_payment_method'] ?? json['preferredPaymentMethod']) as String?,
       authorizedAt: json['authorized_at'] != null
           ? DateTime.parse(json['authorized_at'] as String)
           : (json['authorizedAt'] != null
@@ -44,6 +55,8 @@ class EstimateAuthorizationModel {
       'status': status.toDbString(),
       if (signatureToken != null) 'signature_token': signatureToken,
       if (notes != null) 'notes': notes,
+      if (authorizationChannel != null) 'authorization_channel': authorizationChannel,
+      if (preferredPaymentMethod != null) 'preferred_payment_method': preferredPaymentMethod,
       'authorized_at': authorizedAt.toIso8601String(),
     };
   }
@@ -55,6 +68,8 @@ class EstimateAuthorizationModel {
     EstimateStatus? status,
     String? signatureToken,
     String? notes,
+    String? authorizationChannel,
+    String? preferredPaymentMethod,
     DateTime? authorizedAt,
   }) {
     return EstimateAuthorizationModel(
@@ -64,6 +79,8 @@ class EstimateAuthorizationModel {
       status: status ?? this.status,
       signatureToken: signatureToken ?? this.signatureToken,
       notes: notes ?? this.notes,
+      authorizationChannel: authorizationChannel ?? this.authorizationChannel,
+      preferredPaymentMethod: preferredPaymentMethod ?? this.preferredPaymentMethod,
       authorizedAt: authorizedAt ?? this.authorizedAt,
     );
   }
@@ -78,7 +95,9 @@ class EstimateAuthorizationModel {
           authorizedBy == other.authorizedBy &&
           status == other.status &&
           signatureToken == other.signatureToken &&
-          notes == other.notes;
+          notes == other.notes &&
+          authorizationChannel == other.authorizationChannel &&
+          preferredPaymentMethod == other.preferredPaymentMethod;
 
   @override
   int get hashCode => Object.hash(
@@ -88,5 +107,7 @@ class EstimateAuthorizationModel {
         status,
         signatureToken,
         notes,
+        authorizationChannel,
+        preferredPaymentMethod,
       );
 }

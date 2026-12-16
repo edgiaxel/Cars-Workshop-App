@@ -633,6 +633,8 @@ class PrintableInvoiceSheet extends StatelessWidget {
             children: [
               _buildNoteLine('Mekanik:', payload.mechanicsJoined),
               _buildNoteLine('Keterangan:', payload.notes),
+              if (payload.transactionChannelLabel.isNotEmpty)
+                _buildNoteLine('Channel:', payload.transactionChannelLabel),
               Container(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 decoration: const BoxDecoration(

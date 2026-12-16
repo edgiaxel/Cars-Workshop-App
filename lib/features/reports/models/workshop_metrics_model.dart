@@ -1,3 +1,188 @@
+/// Channel segment metrics for walk-in counter, registered counter, and registered app orders.
+class ChannelSegmentMetric {
+  const ChannelSegmentMetric({
+    required this.ordersCount,
+    required this.completedOrdersCount,
+    required this.settledRevenueCents,
+    required this.averageTicketCents,
+  });
+
+  const ChannelSegmentMetric.empty()
+      : ordersCount = 0,
+        completedOrdersCount = 0,
+        settledRevenueCents = 0,
+        averageTicketCents = 0;
+
+  factory ChannelSegmentMetric.fromJson(Map<String, dynamic> json) {
+    return ChannelSegmentMetric(
+      ordersCount: (json['orders_count'] as num?)?.toInt() ?? 0,
+      completedOrdersCount:
+          (json['completed_orders_count'] as num?)?.toInt() ?? 0,
+      settledRevenueCents:
+          (json['settled_revenue_cents'] as num?)?.toInt() ?? 0,
+      averageTicketCents:
+          (json['average_ticket_cents'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final int ordersCount;
+  final int completedOrdersCount;
+  final int settledRevenueCents;
+  final int averageTicketCents;
+
+  bool get hasActivity =>
+      ordersCount > 0 || completedOrdersCount > 0 || settledRevenueCents > 0;
+
+  Map<String, dynamic> toJson() => {
+        'orders_count': ordersCount,
+        'completed_orders_count': completedOrdersCount,
+        'settled_revenue_cents': settledRevenueCents,
+        'average_ticket_cents': averageTicketCents,
+      };
+}
+
+/// Three-way split separating walk-in counter, registered admin counter, and registered app transactions.
+class ChannelBreakdown {
+  const ChannelBreakdown({
+    required this.walkIn,
+    required this.registeredAdmin,
+    required this.registeredApp,
+  });
+
+  const ChannelBreakdown.empty()
+      : walkIn = const ChannelSegmentMetric.empty(),
+        registeredAdmin = const ChannelSegmentMetric.empty(),
+        registeredApp = const ChannelSegmentMetric.empty();
+
+  factory ChannelBreakdown.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const ChannelBreakdown.empty();
+    return ChannelBreakdown(
+      walkIn: json['walk_in'] is Map
+          ? ChannelSegmentMetric.fromJson(
+              Map<String, dynamic>.from(json['walk_in'] as Map),
+            )
+          : const ChannelSegmentMetric.empty(),
+      registeredAdmin: json['registered_admin'] is Map
+          ? ChannelSegmentMetric.fromJson(
+              Map<String, dynamic>.from(json['registered_admin'] as Map),
+            )
+          : const ChannelSegmentMetric.empty(),
+      registeredApp: json['registered_app'] is Map
+          ? ChannelSegmentMetric.fromJson(
+              Map<String, dynamic>.from(json['registered_app'] as Map),
+            )
+          : const ChannelSegmentMetric.empty(),
+    );
+  }
+
+  final ChannelSegmentMetric walkIn;
+  final ChannelSegmentMetric registeredAdmin;
+  final ChannelSegmentMetric registeredApp;
+
+  int get totalOrders =>
+      walkIn.ordersCount +
+      registeredAdmin.ordersCount +
+      registeredApp.ordersCount;
+
+  int get totalCompletedOrders =>
+      walkIn.completedOrdersCount +
+      registeredAdmin.completedOrdersCount +
+      registeredApp.completedOrdersCount;
+
+  int get totalRevenueCents =>
+      walkIn.settledRevenueCents +
+      registeredAdmin.settledRevenueCents +
+      registeredApp.settledRevenueCents;
+
+  bool get hasData =>
+      walkIn.hasActivity ||
+      registeredAdmin.hasActivity ||
+      registeredApp.hasActivity;
+
+  double orderSharePercent(ChannelSegmentMetric seg) {
+    if (totalOrders <= 0) return 0.0;
+    return (seg.ordersCount / totalOrders) * 100.0;
+  }
+
+  double revenueSharePercent(ChannelSegmentMetric seg) {
+    if (totalRevenueCents <= 0) return 0.0;
+    return (seg.settledRevenueCents / totalRevenueCents) * 100.0;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'walk_in': walkIn.toJson(),
+        'registered_admin': registeredAdmin.toJson(),
+        'registered_app': registeredApp.toJson(),
+      };
+}
+
+/// Payment method breakdown split by admin cashier vs customer app settlement.
+class PaymentMethodChannelMetric {
+  const PaymentMethodChannelMetric({
+    required this.method,
+    required this.count,
+    required this.totalCents,
+    required this.adminCounterCents,
+    required this.customerAppCents,
+  });
+
+  factory PaymentMethodChannelMetric.fromJson(Map<String, dynamic> json) {
+    return PaymentMethodChannelMetric(
+      method: json['method'] as String? ?? 'cash',
+      count: (json['count'] as num?)?.toInt() ?? 0,
+      totalCents: (json['total_cents'] as num?)?.toInt() ?? 0,
+      adminCounterCents: (json['admin_counter_cents'] as num?)?.toInt() ?? 0,
+      customerAppCents: (json['customer_app_cents'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final String method;
+  final int count;
+  final int totalCents;
+  final int adminCounterCents;
+  final int customerAppCents;
+
+  String get displayMethod => method.replaceAll('_', ' ').toUpperCase();
+
+  Map<String, dynamic> toJson() => {
+        'method': method,
+        'count': count,
+        'total_cents': totalCents,
+        'admin_counter_cents': adminCounterCents,
+        'customer_app_cents': customerAppCents,
+      };
+}
+
+/// Count of approved or partially approved estimates by authorization channel.
+class ApprovalChannelSummary {
+  const ApprovalChannelSummary({
+    required this.adminCounterCount,
+    required this.customerAppCount,
+  });
+
+  const ApprovalChannelSummary.empty()
+      : adminCounterCount = 0,
+        customerAppCount = 0;
+
+  factory ApprovalChannelSummary.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const ApprovalChannelSummary.empty();
+    return ApprovalChannelSummary(
+      adminCounterCount: (json['admin_counter_count'] as num?)?.toInt() ?? 0,
+      customerAppCount: (json['customer_app_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final int adminCounterCount;
+  final int customerAppCount;
+
+  int get totalCount => adminCounterCount + customerAppCount;
+
+  Map<String, dynamic> toJson() => {
+        'admin_counter_count': adminCounterCount,
+        'customer_app_count': customerAppCount,
+      };
+}
+
 class CompletedOrderSummary {
   const CompletedOrderSummary({
     required this.id,
@@ -9,6 +194,8 @@ class CompletedOrderSummary {
     this.invoiceNumber,
     required this.totalAmountCents,
     required this.amountPaidCents,
+    this.transactionChannel = '',
+    this.paymentChannel = '',
     this.updatedAt,
   });
 
@@ -24,6 +211,8 @@ class CompletedOrderSummary {
       invoiceNumber: json['invoice_number'] as String?,
       totalAmountCents: (json['total_amount_cents'] as num?)?.toInt() ?? 0,
       amountPaidCents: (json['amount_paid_cents'] as num?)?.toInt() ?? 0,
+      transactionChannel: json['transaction_channel'] as String? ?? '',
+      paymentChannel: json['payment_channel'] as String? ?? '',
       updatedAt: updatedRaw != null
           ? DateTime.tryParse(updatedRaw.toString())
           : null,
@@ -39,10 +228,25 @@ class CompletedOrderSummary {
   final String? invoiceNumber;
   final int totalAmountCents;
   final int amountPaidCents;
+  final String transactionChannel;
+  final String paymentChannel;
   final DateTime? updatedAt;
 
   bool get isClosed => status == 'closed';
   bool get hasInvoice => invoiceNumber != null && invoiceNumber!.isNotEmpty;
+
+  String get channelBadgeLabel {
+    switch (transactionChannel) {
+      case 'walk_in':
+        return 'WALK-IN (COUNTER)';
+      case 'registered_admin':
+        return 'REGISTERED (COUNTER)';
+      case 'registered_app':
+        return 'REGISTERED (APP)';
+      default:
+        return '';
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -54,6 +258,9 @@ class CompletedOrderSummary {
         'invoice_number': invoiceNumber,
         'total_amount_cents': totalAmountCents,
         'amount_paid_cents': amountPaidCents,
+        if (transactionChannel.isNotEmpty)
+          'transaction_channel': transactionChannel,
+        if (paymentChannel.isNotEmpty) 'payment_channel': paymentChannel,
         if (updatedAt != null) 'updated_at': updatedAt!.toIso8601String(),
       };
 }
@@ -69,10 +276,15 @@ class WorkshopDailyMetrics {
     required this.settledRevenueCents,
     required this.outstandingReceivablesCents,
     this.completedOrders = const [],
+    this.channelBreakdown = const ChannelBreakdown.empty(),
+    this.paymentMethodBreakdown = const [],
+    this.approvalChannelSummary = const ApprovalChannelSummary.empty(),
   });
 
   factory WorkshopDailyMetrics.fromJson(Map<String, dynamic> json) {
     final completedRaw = json['completed_orders'] as List<dynamic>? ?? [];
+    final paymentMethodsRaw =
+        json['payment_method_breakdown'] as List<dynamic>? ?? [];
     return WorkshopDailyMetrics(
       reportDate: json['report_date'] != null
           ? DateTime.parse(json['report_date'].toString())
@@ -89,6 +301,26 @@ class WorkshopDailyMetrics {
           .whereType<Map>()
           .map((e) => CompletedOrderSummary.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
+      channelBreakdown: json['channel_breakdown'] is Map
+          ? ChannelBreakdown.fromJson(
+              Map<String, dynamic>.from(json['channel_breakdown'] as Map),
+            )
+          : const ChannelBreakdown.empty(),
+      paymentMethodBreakdown: paymentMethodsRaw
+          .whereType<Map>()
+          .map(
+            (e) => PaymentMethodChannelMetric.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(),
+      approvalChannelSummary: json['approval_channel_summary'] is Map
+          ? ApprovalChannelSummary.fromJson(
+              Map<String, dynamic>.from(
+                json['approval_channel_summary'] as Map,
+              ),
+            )
+          : const ApprovalChannelSummary.empty(),
     );
   }
 
@@ -101,6 +333,9 @@ class WorkshopDailyMetrics {
   final int settledRevenueCents;
   final int outstandingReceivablesCents;
   final List<CompletedOrderSummary> completedOrders;
+  final ChannelBreakdown channelBreakdown;
+  final List<PaymentMethodChannelMetric> paymentMethodBreakdown;
+  final ApprovalChannelSummary approvalChannelSummary;
 
   double get settledRevenue => settledRevenueCents / 100.0;
   double get outstandingReceivables => outstandingReceivablesCents / 100.0;
@@ -115,6 +350,10 @@ class WorkshopDailyMetrics {
         'settled_revenue_cents': settledRevenueCents,
         'outstanding_receivables_cents': outstandingReceivablesCents,
         'completed_orders': completedOrders.map((e) => e.toJson()).toList(),
+        'channel_breakdown': channelBreakdown.toJson(),
+        'payment_method_breakdown':
+            paymentMethodBreakdown.map((e) => e.toJson()).toList(),
+        'approval_channel_summary': approvalChannelSummary.toJson(),
       };
 }
 
@@ -194,12 +433,17 @@ class WorkshopMonthlyMetrics {
     this.topConsumedParts = const [],
     this.mechanicWorkload = const [],
     this.completedOrders = const [],
+    this.channelBreakdown = const ChannelBreakdown.empty(),
+    this.paymentMethodBreakdown = const [],
+    this.approvalChannelSummary = const ApprovalChannelSummary.empty(),
   });
 
   factory WorkshopMonthlyMetrics.fromJson(Map<String, dynamic> json) {
     final topPartsRaw = json['top_consumed_parts'] as List<dynamic>? ?? [];
     final workloadRaw = json['mechanic_workload'] as List<dynamic>? ?? [];
     final completedRaw = json['completed_orders'] as List<dynamic>? ?? [];
+    final paymentMethodsRaw =
+        json['payment_method_breakdown'] as List<dynamic>? ?? [];
 
     return WorkshopMonthlyMetrics(
       monthStart: json['month_start'] != null
@@ -225,6 +469,26 @@ class WorkshopMonthlyMetrics {
           .whereType<Map>()
           .map((e) => CompletedOrderSummary.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
+      channelBreakdown: json['channel_breakdown'] is Map
+          ? ChannelBreakdown.fromJson(
+              Map<String, dynamic>.from(json['channel_breakdown'] as Map),
+            )
+          : const ChannelBreakdown.empty(),
+      paymentMethodBreakdown: paymentMethodsRaw
+          .whereType<Map>()
+          .map(
+            (e) => PaymentMethodChannelMetric.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(),
+      approvalChannelSummary: json['approval_channel_summary'] is Map
+          ? ApprovalChannelSummary.fromJson(
+              Map<String, dynamic>.from(
+                json['approval_channel_summary'] as Map,
+              ),
+            )
+          : const ApprovalChannelSummary.empty(),
     );
   }
 
@@ -238,6 +502,9 @@ class WorkshopMonthlyMetrics {
   final List<TopPartMetric> topConsumedParts;
   final List<MechanicWorkloadMetric> mechanicWorkload;
   final List<CompletedOrderSummary> completedOrders;
+  final ChannelBreakdown channelBreakdown;
+  final List<PaymentMethodChannelMetric> paymentMethodBreakdown;
+  final ApprovalChannelSummary approvalChannelSummary;
 
   double get grossRevenue => grossRevenueCents / 100.0;
   double get partsCogs => partsCogsCents / 100.0;
@@ -260,5 +527,9 @@ class WorkshopMonthlyMetrics {
         'top_consumed_parts': topConsumedParts.map((e) => e.toJson()).toList(),
         'mechanic_workload': mechanicWorkload.map((e) => e.toJson()).toList(),
         'completed_orders': completedOrders.map((e) => e.toJson()).toList(),
+        'channel_breakdown': channelBreakdown.toJson(),
+        'payment_method_breakdown':
+            paymentMethodBreakdown.map((e) => e.toJson()).toList(),
+        'approval_channel_summary': approvalChannelSummary.toJson(),
       };
 }

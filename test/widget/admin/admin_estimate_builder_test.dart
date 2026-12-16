@@ -12,6 +12,14 @@ import 'package:pitmate/features/service_templates/data/service_template_reposit
 import 'package:pitmate/features/service_templates/models/service_template_model.dart';
 
 class _FakeAdminEstimateRepository implements IEstimateRepository {
+  int draftCalls = 0;
+  int publishCalls = 0;
+  int authorizeItemsCalls = 0;
+  List<String> lastApprovedItemIds = [];
+  List<String> lastRejectedItemIds = [];
+  String? lastPreferredPaymentMethod;
+  String? lastAuthNotes;
+
   @override
   Future<Result<EstimateModel>> authorizeEstimate(
     String estimateId,
@@ -28,8 +36,35 @@ class _FakeAdminEstimateRepository implements IEstimateRepository {
     required List<String> approvedItemIds,
     required List<String> rejectedItemIds,
     String? notes,
+    String? preferredPaymentMethod,
   }) async {
-    return Result.failure(UnimplementedError() as dynamic);
+    authorizeItemsCalls++;
+    lastApprovedItemIds = List<String>.from(approvedItemIds);
+    lastRejectedItemIds = List<String>.from(rejectedItemIds);
+    lastAuthNotes = notes;
+    lastPreferredPaymentMethod = preferredPaymentMethod;
+
+    final nextStatus = approvedItemIds.isEmpty
+        ? EstimateStatus.rejected
+        : (rejectedItemIds.isNotEmpty
+            ? EstimateStatus.partiallyApproved
+            : EstimateStatus.approved);
+
+    return Result.success(
+      EstimateModel(
+        id: estimateId,
+        serviceOrderId: 'so-test-1',
+        revisionNumber: 1,
+        status: nextStatus,
+        subtotalCents: 315000000,
+        taxCents: 34650000,
+        discountCents: 0,
+        totalCents: 349650000,
+        notes: notes,
+        createdAt: DateTime(2026, 11, 20),
+        updatedAt: DateTime(2026, 11, 20),
+      ),
+    );
   }
 
   @override
@@ -37,6 +72,7 @@ class _FakeAdminEstimateRepository implements IEstimateRepository {
     EstimateModel estimate,
     List<EstimateItemModel> items,
   ) async {
+    draftCalls++;
     return Result.success(
       estimate.copyWith(
         id: estimate.id.isEmpty ? 'est-saved-1' : estimate.id,
@@ -73,6 +109,7 @@ class _FakeAdminEstimateRepository implements IEstimateRepository {
 
   @override
   Future<Result<EstimateModel>> publishEstimate(String estimateId) async {
+    publishCalls++;
     return Result.success(
       EstimateModel(
         id: estimateId,
@@ -748,6 +785,158 @@ void main() {
         expect(find.text('Brake Fluid Flush Labor'), findsOneWidget);
         expect(find.text('Rear Caliper Pin Kit'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('AdminEstimateBuilderScreen (M11 Counter Authorization)', () {
+    testWidgets(
+      'approves walk-in draft at Admin Counter via dialog and transitions to approved read-only state',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final fakeRepo = _FakeAdminEstimateRepository();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              estimateRepositoryProvider.overrideWithValue(fakeRepo),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: AdminEstimateBuilderScreen(
+                serviceOrderId: 'so-test-1',
+                initialEstimate: sampleEstimate,
+                initialItems: sampleItems,
+                initialFindings: sampleFindings,
+                initialCustomerIsGuest: true,
+                initialOrderInfo: {
+                  ...sampleOrderInfo,
+                  'is_guest': true,
+                  'has_app_account': false,
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('badge_estimate_customer_channel')),
+          findsOneWidget,
+        );
+        expect(find.text('WALK-IN GUEST (NO APP)'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('btn_approve_at_counter')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('APPROVE ESTIMATE AT COUNTER'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('chip_counter_payment_qris')));
+        await tester.enterText(
+          find.byKey(const Key('input_counter_auth_notes')),
+          'Walk-in agreed at front desk',
+        );
+        await tester.tap(find.byKey(const Key('btn_confirm_counter_approval')));
+        await tester.pumpAndSettle();
+
+        expect(fakeRepo.draftCalls, 1);
+        expect(fakeRepo.publishCalls, 1);
+        expect(fakeRepo.authorizeItemsCalls, 1);
+        expect(fakeRepo.lastApprovedItemIds, ['item-1', 'item-2', 'item-3']);
+        expect(fakeRepo.lastRejectedItemIds, isEmpty);
+        expect(fakeRepo.lastPreferredPaymentMethod, 'qris');
+        expect(fakeRepo.lastAuthNotes, 'Walk-in agreed at front desk');
+
+        expect(
+          find.text('Approved by Customer - Ready for Workshop Dispatch'),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('badge_authorization_channel')),
+          findsOneWidget,
+        );
+        expect(find.text('AUTHORIZED AT ADMIN COUNTER'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'sent estimate shows counter approve/decline controls and pending queue renders walk-in vs registered badges',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1600);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() => tester.view.resetPhysicalSize());
+
+        final fakeRepo = _FakeAdminEstimateRepository();
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              estimateRepositoryProvider.overrideWithValue(fakeRepo),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: AdminEstimateBuilderScreen(
+                serviceOrderId: 'so-test-1',
+                initialEstimate:
+                    sampleEstimate.copyWith(status: EstimateStatus.sent),
+                initialItems: sampleItems,
+                initialFindings: sampleFindings,
+                initialOrderInfo: sampleOrderInfo,
+                initialPendingEstimates: [
+                  {
+                    'id': 'est-pending-walkin',
+                    'service_order_id': 'so-walkin-99',
+                    'revision_number': 1,
+                    'total_cents': 25000000,
+                    'is_supplementary': false,
+                    'service_orders': {
+                      'order_number': 'SO-WALKIN-99',
+                      'customers': {
+                        'full_name': 'Budi Santoso',
+                        'is_guest': true,
+                      },
+                      'vehicles': {'license_plate': 'B 7777 WLK'},
+                    },
+                  },
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('card_pending_counter_approvals')),
+          findsOneWidget,
+        );
+        expect(find.text('WALK-IN (NO APP)'), findsOneWidget);
+        expect(
+          find.byKey(const Key('btn_counter_approve_sent')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('btn_counter_decline_sent')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('btn_counter_approve_sent')));
+        await tester.pumpAndSettle();
+
+        // Toggle off optional/second item for partial approval
+        await tester.tap(find.byKey(const Key('chk_counter_item_1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('btn_confirm_counter_approval')));
+        await tester.pumpAndSettle();
+
+        expect(fakeRepo.authorizeItemsCalls, 1);
+        expect(fakeRepo.lastApprovedItemIds, ['item-1', 'item-3']);
+        expect(fakeRepo.lastRejectedItemIds, ['item-2']);
+        expect(
+          find.text(
+            'Partially Approved by Customer - Ready for Workshop Dispatch',
+          ),
+          findsOneWidget,
+        );
       },
     );
   });

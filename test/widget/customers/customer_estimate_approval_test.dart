@@ -32,6 +32,7 @@ class _FakeCustomerEstimateRepository implements IEstimateRepository {
     required List<String> approvedItemIds,
     required List<String> rejectedItemIds,
     String? notes,
+    String? preferredPaymentMethod,
   }) async {
     final nextStatus = approvedItemIds.isEmpty
         ? EstimateStatus.rejected
