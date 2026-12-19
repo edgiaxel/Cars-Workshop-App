@@ -118,6 +118,13 @@ class RoleNavigation {
       path: RoutePaths.adminServiceCatalog,
       section: 'INSIGHTS & CATALOG',
     ),
+    RoleNavItem(
+      label: 'Inventory Code',
+      icon: Icons.layers_outlined,
+      selectedIcon: Icons.layers,
+      path: RoutePaths.adminInventoryCode,
+      section: 'INSIGHTS & CATALOG',
+    ),
   ];
 
   /// Canonical mobile bottom navigation items for Workshop Admin role (maximum 4 items).

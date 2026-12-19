@@ -68,11 +68,7 @@ class PrintableInvoiceSheet extends StatelessWidget {
       color: _paper,
       padding: const EdgeInsets.all(24.0),
       child: DefaultTextStyle(
-        style: const TextStyle(
-          color: _ink,
-          fontSize: 11,
-          height: 1.3,
-        ),
+        style: const TextStyle(color: _ink, fontSize: 11, height: 1.3),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -102,10 +98,7 @@ class PrintableInvoiceSheet extends StatelessWidget {
     );
 
     if (boundaryKey != null) {
-      return RepaintBoundary(
-        key: boundaryKey,
-        child: sheet,
-      );
+      return RepaintBoundary(key: boundaryKey, child: sheet);
     }
     return sheet;
   }
@@ -198,8 +191,9 @@ class PrintableInvoiceSheet extends StatelessWidget {
   }
 
   Widget _buildMetadataGrid() {
-    final yearLabel =
-        payload.year != null && payload.year! > 0 ? '${payload.year}' : '-';
+    final yearLabel = payload.year != null && payload.year! > 0
+        ? '${payload.year}'
+        : '-';
     final mileageLabel = formatGroupedNumber(payload.currentMileage);
 
     return Table(
@@ -322,8 +316,14 @@ class PrintableInvoiceSheet extends StatelessWidget {
             _tableBodyCell('-'),
             _tableBodyCell('0', align: TextAlign.center),
             _tableBodyCell('-', align: TextAlign.right),
-            _tableBodyCell(CurrencyFormatter.formatIdr(0), align: TextAlign.right),
-            _tableBodyCell(CurrencyFormatter.formatIdr(0), align: TextAlign.right),
+            _tableBodyCell(
+              CurrencyFormatter.formatIdr(0),
+              align: TextAlign.right,
+            ),
+            _tableBodyCell(
+              CurrencyFormatter.formatIdr(0),
+              align: TextAlign.right,
+            ),
           ],
         ),
       );
@@ -363,10 +363,7 @@ class PrintableInvoiceSheet extends StatelessWidget {
           _tableFooterCell(''),
           _tableFooterCell('Total Qty / Total Jasa', align: TextAlign.right),
           _tableFooterCell(''),
-          _tableFooterCell(
-            '${payload.totalLaborQty}',
-            align: TextAlign.center,
-          ),
+          _tableFooterCell('${payload.totalLaborQty}', align: TextAlign.center),
           _tableFooterCell('-', align: TextAlign.center),
           _tableFooterCell(
             CurrencyFormatter.formatIdr(payload.totalLaborDiscountCents),
@@ -436,8 +433,14 @@ class PrintableInvoiceSheet extends StatelessWidget {
             _tableBodyCell('-'),
             _tableBodyCell('0', align: TextAlign.center),
             _tableBodyCell('-', align: TextAlign.right),
-            _tableBodyCell(CurrencyFormatter.formatIdr(0), align: TextAlign.right),
-            _tableBodyCell(CurrencyFormatter.formatIdr(0), align: TextAlign.right),
+            _tableBodyCell(
+              CurrencyFormatter.formatIdr(0),
+              align: TextAlign.right,
+            ),
+            _tableBodyCell(
+              CurrencyFormatter.formatIdr(0),
+              align: TextAlign.right,
+            ),
           ],
         ),
       );
@@ -474,11 +477,11 @@ class PrintableInvoiceSheet extends StatelessWidget {
         children: [
           _tableFooterCell(''),
           _tableFooterCell(''),
-          _tableFooterCell('Total Qty / Total Sparepart', align: TextAlign.right),
           _tableFooterCell(
-            '${payload.totalPartsQty}',
-            align: TextAlign.center,
+            'Total Qty / Total Sparepart',
+            align: TextAlign.right,
           ),
+          _tableFooterCell('${payload.totalPartsQty}', align: TextAlign.center),
           _tableFooterCell('-', align: TextAlign.center),
           _tableFooterCell(
             CurrencyFormatter.formatIdr(payload.totalPartsDiscountCents),
@@ -620,7 +623,8 @@ class PrintableInvoiceSheet extends StatelessWidget {
           '${CurrencyFormatter.formatIdr(payload.amountPaidCents)} | ${CurrencyFormatter.formatIdr(payload.balanceDueCents)}';
     } else {
       bayarLabel = 'BAYAR & Kembali';
-      bayarValue = '${CurrencyFormatter.formatIdr(payload.amountPaidCents)} | Rp 0';
+      bayarValue =
+          '${CurrencyFormatter.formatIdr(payload.amountPaidCents)} | Rp 0';
     }
 
     return Row(
@@ -743,9 +747,7 @@ class PrintableInvoiceSheet extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 5),
       decoration: const BoxDecoration(
-        border: Border(
-          bottom: BorderSide(color: _gridBorder, width: 1.0),
-        ),
+        border: Border(bottom: BorderSide(color: _gridBorder, width: 1.0)),
       ),
       child: RichText(
         text: TextSpan(
@@ -844,7 +846,10 @@ class PrintableInvoiceSheet extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
                   decoration: const BoxDecoration(
                     color: _headerFill,
                     border: Border(
@@ -863,7 +868,10 @@ class PrintableInvoiceSheet extends StatelessWidget {
                 ),
                 Table(
                   border: const TableBorder(
-                    horizontalInside: BorderSide(color: _gridBorder, width: 1.0),
+                    horizontalInside: BorderSide(
+                      color: _gridBorder,
+                      width: 1.0,
+                    ),
                     verticalInside: BorderSide(color: _gridBorder, width: 1.0),
                   ),
                   columnWidths: const {
@@ -874,14 +882,20 @@ class PrintableInvoiceSheet extends StatelessWidget {
                     TableRow(
                       children: [
                         const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
                           child: Text(
                             'Tgl',
                             style: TextStyle(color: _ink, fontSize: 10.5),
                           ),
                         ),
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
                           child: Text(
                             nextDateText,
                             style: const TextStyle(
@@ -896,14 +910,20 @@ class PrintableInvoiceSheet extends StatelessWidget {
                     TableRow(
                       children: [
                         const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
                           child: Text(
                             'KM',
                             style: TextStyle(color: _ink, fontSize: 10.5),
                           ),
                         ),
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 5,
+                          ),
                           child: Text(
                             nextKmText,
                             style: const TextStyle(

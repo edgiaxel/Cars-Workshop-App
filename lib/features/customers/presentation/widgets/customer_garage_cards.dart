@@ -40,7 +40,9 @@ class CustomerGarageStatsRow extends StatelessWidget {
             _GarageStatCard(
               icon: Icons.speed,
               title: 'Active Bay Work',
-              subtitle: activeOrdersCount == 0 ? '0 Active' : '$activeOrdersCount In Progress',
+              subtitle: activeOrdersCount == 0
+                  ? '0 Active'
+                  : '$activeOrdersCount In Progress',
               accentColor: AppColors.accentRed,
               isDark: isDark,
               width: cardWidth,
@@ -114,7 +116,9 @@ class _GarageStatCard extends StatelessWidget {
             Text(
               title,
               style: AppTypography.labelMedium(
-                color: isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary,
+                color: isDark
+                    ? AppColors.textPrimaryDark
+                    : AppColors.graphitePrimary,
                 fontWeight: FontWeight.w700,
               ),
               overflow: TextOverflow.ellipsis,
@@ -123,7 +127,9 @@ class _GarageStatCard extends StatelessWidget {
             Text(
               subtitle,
               style: AppTypography.bodySmall(
-                color: isDark ? AppColors.textMutedDark : AppColors.textSecondaryLight,
+                color: isDark
+                    ? AppColors.textMutedDark
+                    : AppColors.textSecondaryLight,
               ),
               overflow: TextOverflow.ellipsis,
             ),
@@ -143,9 +149,10 @@ class CustomerVehicleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final formattedMileage = vehicle.mileageKm
-        .toString()
-        .replaceAllMapped(RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'), (m) => '${m[1]},');
+    final formattedMileage = vehicle.mileageKm.toString().replaceAllMapped(
+      RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))'),
+      (m) => '${m[1]},',
+    );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12.0),
@@ -165,11 +172,17 @@ class CustomerVehicleCard extends StatelessWidget {
                         : AppColors.surfaceElevatedLight,
                     borderRadius: AppSpacing.roundedMedium,
                     border: Border.all(
-                      color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                      color: isDark
+                          ? AppColors.borderDark
+                          : AppColors.borderLight,
                     ),
                   ),
                   child: const Center(
-                    child: Icon(Icons.directions_car, color: AppColors.accentRed, size: 28),
+                    child: Icon(
+                      Icons.directions_car,
+                      color: AppColors.accentRed,
+                      size: 28,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -192,11 +205,17 @@ class CustomerVehicleCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 8),
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
                             decoration: BoxDecoration(
                               color: AppColors.plateBackground,
                               borderRadius: AppSpacing.roundedSmall,
-                              border: Border.all(color: AppColors.borderStrongDark, width: 1.5),
+                              border: Border.all(
+                                color: AppColors.borderStrongDark,
+                                width: 1.5,
+                              ),
                             ),
                             child: Text(
                               vehicle.licensePlate,
@@ -274,7 +293,9 @@ class CustomerVehicleCard extends StatelessWidget {
                       ? 'Assigned: ${vehicle.bayAssignment}'
                       : 'No active shop bay',
                   style: AppTypography.bodySmall(
-                    color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
+                    color: isDark
+                        ? AppColors.textMutedDark
+                        : AppColors.textMutedLight,
                   ),
                 ),
                 TextButton.icon(
@@ -283,12 +304,16 @@ class CustomerVehicleCard extends StatelessWidget {
                     if (vehicle.activeServiceOrderId != null) {
                       context.go(RoutePaths.customerTracking);
                     } else {
-                      context.go('${RoutePaths.bookService}?vehicleId=${vehicle.id}');
+                      context.go(
+                        '${RoutePaths.bookService}?vehicleId=${vehicle.id}',
+                      );
                     }
                   },
                   icon: const Icon(Icons.arrow_forward, size: 14),
                   label: Text(
-                    vehicle.activeServiceOrderId != null ? 'TRACK SERVICE' : 'BOOK SERVICE',
+                    vehicle.activeServiceOrderId != null
+                        ? 'TRACK SERVICE'
+                        : 'BOOK SERVICE',
                   ),
                   style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
                 ),

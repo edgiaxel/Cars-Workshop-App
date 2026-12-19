@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
 import 'app/router/app_router.dart';
 import 'app/theme/app_theme.dart';
 import 'config/app_config.dart';
@@ -40,16 +41,32 @@ class PitMateApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ProviderScope(
-      child: MaterialApp.router(
-        title: AppConfig.appName,
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.lightTheme,
-        darkTheme: AppTheme.darkTheme,
-        themeMode: ThemeMode.system,
-        routerConfig: appRouter,
-        builder: (context, child) => RealtimeNotificationOverlay(
-          child: child ?? const SizedBox.shrink(),
-        ),
+      child: StreamBuilder<AuthState>(
+        stream: Supabase.instance.client.auth.onAuthStateChange,
+        builder: (context, snapshot) {
+          final session =
+              snapshot.data?.session ??
+              Supabase.instance.client.auth.currentSession;
+          final role = session?.user.userMetadata?['role'] as String?;
+          final themeMode = switch (role) {
+            'admin' => ThemeMode.dark,
+            'customer' => ThemeMode.dark,
+            'mechanic' => ThemeMode.dark,
+            _ => ThemeMode.system,
+          };
+
+          return MaterialApp.router(
+            title: AppConfig.appName,
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: themeMode,
+            routerConfig: appRouter,
+            builder: (context, child) => RealtimeNotificationOverlay(
+              child: child ?? const SizedBox.shrink(),
+            ),
+          );
+        },
       ),
     );
   }

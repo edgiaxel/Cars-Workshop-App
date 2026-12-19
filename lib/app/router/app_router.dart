@@ -41,8 +41,11 @@ final GoRouter appRouter = GoRouter(
   initialLocation: RoutePaths.root,
   redirect: (BuildContext context, GoRouterState state) {
     // Intercept PKCE password recovery code from Supabase email link (state URI or browser Uri.base)
-    final code = state.uri.queryParameters['code'] ?? Uri.base.queryParameters['code'];
-    if (code != null && code.isNotEmpty && state.matchedLocation != RoutePaths.resetPassword) {
+    final code =
+        state.uri.queryParameters['code'] ?? Uri.base.queryParameters['code'];
+    if (code != null &&
+        code.isNotEmpty &&
+        state.matchedLocation != RoutePaths.resetPassword) {
       return '${RoutePaths.resetPassword}?code=$code';
     }
 
@@ -72,7 +75,9 @@ final GoRouter appRouter = GoRouter(
         UserRole.customer => RoutePaths.customerGarage,
       };
 
-      if (loc == RoutePaths.root || loc == RoutePaths.login || loc == RoutePaths.register) {
+      if (loc == RoutePaths.root ||
+          loc == RoutePaths.login ||
+          loc == RoutePaths.register) {
         return homeRoute;
       }
       if (loc.startsWith('/admin') && role != UserRole.admin) {
@@ -199,6 +204,10 @@ final GoRouter appRouter = GoRouter(
     GoRoute(
       path: RoutePaths.adminServiceCatalog,
       builder: (context, state) => const AdminServiceCatalogScreen(),
+    ),
+    GoRoute(
+      path: RoutePaths.adminInventoryCode,
+      builder: (context, state) => const AdminInventoryCode(),
     ),
     GoRoute(
       path: RoutePaths.mechanic,

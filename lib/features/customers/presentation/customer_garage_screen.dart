@@ -33,7 +33,8 @@ class CustomerGarageScreen extends ConsumerStatefulWidget {
   final Future<void> Function(CustomerVehicle vehicle)? onAddVehicleOverride;
 
   @override
-  ConsumerState<CustomerGarageScreen> createState() => _CustomerGarageScreenState();
+  ConsumerState<CustomerGarageScreen> createState() =>
+      _CustomerGarageScreenState();
 }
 
 class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
@@ -159,10 +160,13 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final primaryTextColor = isDark ? AppColors.textPrimaryDark : AppColors.graphitePrimary;
+    final primaryTextColor = isDark
+        ? AppColors.textPrimaryDark
+        : AppColors.graphitePrimary;
     final auth = ref.watch(authNotifierProvider);
-    final displayName =
-        auth is AuthAuthenticated ? auth.userProfile.fullName : (_customerName ?? 'User');
+    final displayName = auth is AuthAuthenticated
+        ? auth.userProfile.fullName
+        : (_customerName ?? 'User');
 
     return ResponsiveRoleScaffold(
       roleTitle: 'Customer Garage',
@@ -211,15 +215,23 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                     accentBorderLeft: AppColors.danger,
                     child: Row(
                       children: [
-                        const Icon(Icons.error_outline, color: AppColors.danger),
+                        const Icon(
+                          Icons.error_outline,
+                          color: AppColors.danger,
+                        ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
                             _errorMessage!,
-                            style: AppTypography.bodySmall(color: AppColors.danger),
+                            style: AppTypography.bodySmall(
+                              color: AppColors.danger,
+                            ),
                           ),
                         ),
-                        TextButton(onPressed: _loadVehiclesFromDb, child: const Text('RETRY')),
+                        TextButton(
+                          onPressed: _loadVehiclesFromDb,
+                          child: const Text('RETRY'),
+                        ),
                       ],
                     ),
                   ),
@@ -238,18 +250,25 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                       children: [
                         Text(
                           'MY VEHICLES',
-                          style: AppTypography.headlineSmall(color: primaryTextColor),
+                          style: AppTypography.headlineSmall(
+                            color: primaryTextColor,
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: isDark
                                 ? AppColors.surfaceElevatedDark
                                 : AppColors.surfaceElevatedLight,
                             borderRadius: AppSpacing.roundedSmall,
                             border: Border.all(
-                              color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                              color: isDark
+                                  ? AppColors.borderDark
+                                  : AppColors.borderLight,
                             ),
                           ),
                           child: Text(
@@ -269,7 +288,9 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                       onPressed: _openAddVehicleSheet,
                       icon: const Icon(Icons.add, size: 18),
                       label: const Text('ADD VEHICLE'),
-                      style: ElevatedButton.styleFrom(minimumSize: const Size(0, 44)),
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                      ),
                     ),
                   ],
                 ),
@@ -279,12 +300,18 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
                 if (_isLoading)
                   const Padding(
                     padding: EdgeInsets.all(40.0),
-                    child: Center(child: CircularProgressIndicator(color: AppColors.accentRed)),
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: AppColors.accentRed,
+                      ),
+                    ),
                   )
                 else if (_vehicles.isEmpty)
                   _buildEmptyGarageCard(isDark)
                 else
-                  ..._vehicles.map((vehicle) => CustomerVehicleCard(vehicle: vehicle)),
+                  ..._vehicles.map(
+                    (vehicle) => CustomerVehicleCard(vehicle: vehicle),
+                  ),
               ],
             ),
           ),
@@ -303,13 +330,17 @@ class _CustomerGarageScreenState extends ConsumerState<CustomerGarageScreen> {
             Icon(
               Icons.directions_car_outlined,
               size: 44,
-              color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
+              color: isDark
+                  ? AppColors.textMutedDark
+                  : AppColors.textMutedLight,
             ),
             const SizedBox(height: 12),
             Text(
               'No vehicles registered in your garage yet.',
               style: AppTypography.bodyMedium(
-                color: isDark ? AppColors.textSecondaryDark : AppColors.textSecondaryLight,
+                color: isDark
+                    ? AppColors.textSecondaryDark
+                    : AppColors.textSecondaryLight,
               ),
               textAlign: TextAlign.center,
             ),
